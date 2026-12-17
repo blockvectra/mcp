@@ -1,5 +1,7 @@
 # BlockVectra MCP server
 
+[![blockvectra/mcp MCP server](https://glama.ai/mcp/servers/blockvectra/mcp/badges/score.svg)](https://glama.ai/mcp/servers/blockvectra/mcp)
+
 Remote [Model Context Protocol](https://modelcontextprotocol.io) server for [BlockVectra](https://blockvectra.com/en/agents/?ref=gh-mcp): multi-chain EVM JSON-RPC, indexed Data API, docs, CU pricing and status. Documentation, discovery, pricing and status need no API key. Keyless RPC depends on each chain's public method policy; indexed Data API and account tools require your own BlockVectra API key.
 
 [中文](README.zh.md)
