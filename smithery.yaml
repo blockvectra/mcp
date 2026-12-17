@@ -1,0 +1,17 @@
+# Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      apiKey:
+        type: string
+        title: BlockVectra API Key (Optional)
+        description: Optional BlockVectra API key for authenticated RPC, indexed Data API, and account tools. Leave empty for keyless docs, chain discovery, pricing, status, and public RPC.
+  exampleConfig: {}
+  commandFunction: |-
+    (config) => ({
+      command: 'node',
+      args: ['src/cli.js'],
+      env: config && config.apiKey ? { BLOCKVECTRA_API_KEY: config.apiKey } : {}
+    })
