@@ -21,7 +21,20 @@ npx -y @blockvectra/mcp init --key <your_api_key>
 npx -y @blockvectra/mcp init --client cursor,claude-code --dry-run
 ```
 
-Need an API key? Get a free `$3` (30M CU) key in 10 seconds (no card required): [blockvectra.com/get-api-key](https://blockvectra.com/get-api-key/?ref=mcp-cli-init).
+Need an API key? Get a free `$3` (30M CU) key in 10 seconds (no card required): [blockvectra.com/get-api-key](https://blockvectra.com/get-api-key/?ref=gh-mcp).
+
+## Full MCP (`v2.0.0`) — 15 tools & coding-agent quick config
+
+Connect directly to `https://docs.blockvectra.com/mcp` (Streamable HTTP, `serverInfo.version: 2.0.0`) for all 15 tools: chain discovery, multi-chain EVM JSON-RPC, indexed Data API, CU pricing, status, and docs. Coding clients without a local wallet (Cursor, Claude Code, Codex, Windsurf, Cline) receive a browser-first 3-step onboarding link (`?ref=mcp-docs-browser`) from `how_to_get_api_key` — no wallet setup required.
+
+| Client | Full MCP (`https://docs.blockvectra.com/mcp`) |
+| --- | --- |
+| Claude Code | `claude mcp add --transport http blockvectra https://docs.blockvectra.com/mcp` |
+| Codex | `codex mcp add blockvectra --url https://docs.blockvectra.com/mcp` |
+| Cursor / Windsurf / Cline | `npx -y @blockvectra/mcp init --client cursor,windsurf,cline` |
+| VS Code | `code --add-mcp '{"name":"blockvectra","type":"http","url":"https://docs.blockvectra.com/mcp"}'` |
+
+Popular production guides: [BSC RPC & WebSocket Guide](https://docs.blockvectra.com/en/guides/bsc/?ref=gh-mcp) · [Address History & Transfers API Guide](https://docs.blockvectra.com/en/guides/address-history/?ref=gh-mcp)
 
 ## Documentation-only remote connection
 
