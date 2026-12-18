@@ -6,6 +6,23 @@ Remote [Model Context Protocol](https://modelcontextprotocol.io) server for [Blo
 
 [中文](README.zh.md)
 
+## One-command local setup (`init`)
+
+Automatically configure Claude Code, Claude Desktop, Cursor, Codex, Windsurf, Cline, or VS Code:
+
+```bash
+# Auto-detect installed clients (keyless public RPC + docs)
+npx -y @blockvectra/mcp init
+
+# Configure with your BlockVectra API key (unlocks full history & Data API)
+npx -y @blockvectra/mcp init --key <your_api_key>
+
+# Target specific client(s) or preview changes without writing
+npx -y @blockvectra/mcp init --client cursor,claude-code --dry-run
+```
+
+Need an API key? Get a free `$3` (30M CU) key in 10 seconds (no card required): [blockvectra.com/get-api-key](https://blockvectra.com/get-api-key/?ref=mcp-cli-init).
+
 ## Documentation-only remote connection
 
 For setup answers with source links, connect directly to `https://docs.blockvectra.com/mcp/docs` using Streamable HTTP. It exposes only `search_docs` and `read_doc`, needs no BlockVectra account or API key, and requires no local bridge or package installation.
