@@ -86,7 +86,12 @@ for (const apiKey of ['', secret]) test(`原始双向桥接，header ${apiKey ? 
   const notification = { jsonrpc: '2.0', method: 'notifications/roots/list_changed', params: { original: true } };
   c.send(answer); c.send(notification);
   c.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: { original: true } });
-  assert.deepEqual(await c.read(), rpc(2, { tools: [{ name: 'dynamic', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] }));
+  const listRes = await c.read();
+  assert.equal(listRes.id, 2);
+  const names = listRes.result.tools.map(x => x.name);
+  assert.ok(names.includes('dynamic'));
+  // 本地「链上记忆」工具应随 tools/list 一起合并
+  for (const n of ['address_transactions', 'address_transfers', 'archive_call']) assert.ok(names.includes(n));
   for (const name of ['ok', 'error']) {
     c.send({ jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: { original: true } } });
     assert.deepEqual(await c.read(), name === 'error'
@@ -149,8 +154,12 @@ test('initialize POST SSE 中同 ID 反向 ping 后仍协商版本，乱序响�
   await gotGet;
   c.send({ jsonrpc: '2.0', id: 'first', method: 'tools/list' });
   c.send({ jsonrpc: '2.0', id: 'second', method: 'tools/list' });
-  assert.deepEqual(await c.read(), rpc('second', { tools: [{ name: 'second' }] }));
-  assert.deepEqual(await c.read(), rpc('first', { tools: [{ name: 'first' }] }));
+  const r1 = await c.read();
+  assert.equal(r1.id, 'second');
+  assert.ok(r1.result.tools.some(x => x.name === 'second'));
+  const r2 = await c.read();
+  assert.equal(r2.id, 'first');
+  assert.ok(r2.result.tools.some(x => x.name === 'first'));
   c.proc.stdin.end();
   assert.equal((await c.exited)[0], 0);
   assert.equal(c.stderr(), '');

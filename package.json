@@ -1,6 +1,6 @@
 {
   "name": "@blockvectra/mcp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "mcpName": "com.blockvectra/docs",
   "description": "BlockVectra MCP stdio bridge for multi-chain EVM JSON-RPC, Data API and docs",
   "repository": { "type": "git", "url": "git+https://github.com/blockvectra/mcp.git" },
@@ -13,7 +13,7 @@
   "engines": { "node": ">=22" },
   "bin": { "mcp": "src/cli.js", "blockvectra-mcp": "src/cli.js", "blockvectra-docs-mcp": "src/docs-cli.js" },
   "files": ["src/", "README.zh.md", "LICENSE"],
-  "scripts": { "test": "node --test --test-concurrency=1 test/bridge.test.js test/init.test.js" },
+  "scripts": { "test": "node --test --test-concurrency=1 test/bridge.test.js test/init.test.js test/local-tools.test.js" },
   "dependencies": {
     "@modelcontextprotocol/client": "2.3.1",
     "@modelcontextprotocol/server": "2.3.1"
