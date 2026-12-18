@@ -4,6 +4,23 @@
 
 [English](README.md)
 
+## 一行命令自动配置（`init`）
+
+自动为 Claude Code、Claude Desktop、Cursor、Codex、Windsurf、Cline 或 VS Code 写入 MCP 配置：
+
+```bash
+# 自动探测本机已安装客户端（免 Key 使用 Public RPC 与文档）
+npx -y @blockvectra/mcp init
+
+# 带 API Key 配置（解锁全历史状态、Data API 与更高额度）
+npx -y @blockvectra/mcp init --key <your_api_key>
+
+# 指定客户端或先预览不写入
+npx -y @blockvectra/mcp init --client cursor,claude-code --dry-run
+```
+
+还没有 API Key？10 秒免卡领 `$3`（30M CU）免费额度：[blockvectra.com/get-api-key](https://blockvectra.com/get-api-key/?ref=mcp-cli-init)。
+
 ## 仅查文档的远程连接
 
 需要带来源链接的接入说明时，可通过 Streamable HTTP 直接连接 `https://docs.blockvectra.com/mcp/docs`。它只提供 `search_docs` 和 `read_doc`，不需要 BlockVectra 账号或 API key，也不需要安装本地桥接或软件包。
