@@ -11,10 +11,9 @@ import {
 export {
   API_BASE,
   BILLING_TOOLS,
-  CONSOLE_PAY_BASE,
+  CONSOLE_BILLING_URL,
   UNITS_PER_USD,
   X402_PURCHASE_ENDPOINT,
-  buildPublicPayUrl,
   buildTopupGuidance,
   formatTopupGuidanceText,
   formatUnitsToUsd,
@@ -199,7 +198,12 @@ async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetch
   }
 }
 
-const PAYMENT_REQUIRED_RE = /\b402\b|-32020|insufficient balance|balance_exhausted|free_grant_exhausted/i;
+const PAYMENT_REQUIRED_REASONS = new Set([
+  'balance_exhausted',
+  'free_grant_exhausted',
+  'insufficient_balance',
+]);
+const REMOTE_BILLING_ERROR_RE = /-32020|balance_exhausted|free_grant_exhausted/i;
 
 export function isPaymentRequiredResponse({ status, body } = {}) {
   if (status === 402) return true;
@@ -207,8 +211,10 @@ export function isPaymentRequiredResponse({ status, body } = {}) {
   const err = body.error;
   if (err && typeof err === 'object') {
     if (err.code === -32020) return true;
-    const reason = err.data?.reason || err.reason || err.code || err.message;
-    if (typeof reason === 'string' && PAYMENT_REQUIRED_RE.test(reason)) return true;
+    const reason = err.data?.reason ?? err.reason;
+    if (typeof reason === 'string' && PAYMENT_REQUIRED_REASONS.has(reason.toLowerCase())) {
+      return true;
+    }
   }
   return false;
 }
@@ -239,7 +245,7 @@ export function isPaymentRequiredToolResult(result) {
   const texts = Array.isArray(result.content)
     ? result.content.map(c => (c && typeof c.text === 'string' ? c.text : '')).join('\n')
     : '';
-  return PAYMENT_REQUIRED_RE.test(texts);
+  return REMOTE_BILLING_ERROR_RE.test(texts);
 }
 
 function toolResultFromResponse(label, { ok, status, body }) {
@@ -452,7 +458,7 @@ export function createLocalToolsPolicy({ apiKey, fetchImpl = globalThis.fetch, t
       }
       if (entry.kind === 'call' && message.result) {
         let result = message.result;
-        if (isPaymentRequiredToolResult(result)) {
+        if (hasKey && isPaymentRequiredToolResult(result)) {
           result = appendPaymentRequiredGuidance(result);
         }
         if (!hasKey) {

@@ -11,7 +11,7 @@ import {
   FREE_KEY_URL_HOSTED,
   KEYLESS_HINT_LINE,
   DATA_API_BASE,
-  CONSOLE_PAY_BASE,
+  CONSOLE_BILLING_URL,
   X402_PURCHASE_ENDPOINT,
   callLocalTool,
   appendKeylessHint,
@@ -439,48 +439,55 @@ test('get_balance：余额耗尽时标记 exhausted=true 并指引调用 get_top
   assert.match(r.content[0].text, /get_topup_invoice/);
 });
 
-test('get_topup_invoice：调用 /v1/topup/deposit-address 并生成免登录代付页链接与交接文案', async () => {
-  let seenUrl;
+test('get_topup_invoice：返回权威收款地址、合约、wait_args.min_deposit_id 与人类交接文案（不拼接未验签 addr 链接）', async () => {
+  const seenUrls = [];
   const r = await callLocalTool('get_topup_invoice', { chain: 'base_mainnet', token: 'USDC', amount_usd: '5' }, {
     apiKey: 'k-inv',
     fetchImpl: async (url) => {
-      seenUrl = url;
+      seenUrls.push(url);
+      if (url.includes('/topup/deposit-address')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            address: addr,
+            min_deposit_usd: '0.010000',
+            deposits_url: `${DATA_API_BASE}/topup/deposits`,
+            networks: [
+              {
+                chain: 'base_mainnet',
+                chain_id: 8453,
+                name: 'Base',
+                typical_credit_seconds: 30,
+                explorer_tx_url: 'https://basescan.org/tx/{tx_hash}',
+                tokens: [{ symbol: 'USDC', contract, decimals: 6, min_amount_raw: '10000' }],
+              },
+            ],
+          }),
+        };
+      }
       return {
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({
-          address: addr,
-          min_deposit_usd: '0.010000',
-          deposits_url: `${DATA_API_BASE}/topup/deposits`,
-          networks: [
-            {
-              chain: 'base_mainnet',
-              chain_id: 8453,
-              name: 'Base',
-              typical_credit_seconds: 30,
-              explorer_tx_url: 'https://basescan.org/tx/{tx_hash}',
-              tokens: [{ symbol: 'USDC', contract, decimals: 6, min_amount_raw: '10000' }],
-            },
-          ],
-        }),
+        text: async () => JSON.stringify({ items: [{ deposit_id: 41, status: 'credited' }], next_before: null }),
       };
     },
   });
   assert.equal(r.isError, false);
-  assert.equal(seenUrl, `${DATA_API_BASE}/topup/deposit-address`);
+  assert.ok(seenUrls.includes(`${DATA_API_BASE}/topup/deposit-address`));
   const body = r.structuredContent.body;
-  assert.ok(body.pay_url.startsWith(CONSOLE_PAY_BASE));
-  assert.match(body.pay_url, new RegExp(`addr=${addr}`));
-  assert.match(body.pay_url, /chain=base_mainnet/);
-  assert.match(body.pay_url, /token=USDC/);
-  assert.match(body.pay_url, /amount=5/);
-  assert.match(body.pay_url, /ref=mcp-invoice/);
+  assert.equal(body.address, addr);
+  assert.equal(body.console_billing_url, CONSOLE_BILLING_URL);
+  assert.equal(body.wait_args.min_deposit_id, 41);
   assert.equal(body.recommended.min_amount_raw, '10000');
+  assert.equal(body.recommended.contract, contract);
   assert.equal(body.x402_endpoint, X402_PURCHASE_ENDPOINT);
-  assert.match(body.handoff_message, /console\.blockvectra\.com\/pay/);
+  assert.ok(!body.handoff_message.includes('/pay/?addr='));
+  assert.ok(body.handoff_message.includes(addr));
+  assert.ok(body.handoff_message.includes(contract));
 });
 
-test('get_topup_invoice：拒绝非法 chain / amount_usd / token', async () => {
+test('get_topup_invoice：拒绝非法 chain / amount_usd / token 或低于服务端 min_deposit_usd', async () => {
   const ctx = { apiKey: 'k', fetchImpl: async () => { throw new Error('unreached'); } };
   for (const bad of [
     { chain: 'BAD-CHAIN' },
@@ -493,6 +500,71 @@ test('get_topup_invoice：拒绝非法 chain / amount_usd / token', async () => 
     assert.equal(r.isError, true);
     assert.equal(r.structuredContent.error, 'invalid_tool_arguments');
   }
+  const belowMin = await callLocalTool('get_topup_invoice', { amount_usd: '0.005' }, {
+    apiKey: 'k',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ address: addr, min_deposit_usd: '1.000000', networks: [] }),
+    }),
+  });
+  assert.equal(belowMin.isError, true);
+  assert.equal(belowMin.structuredContent.error, 'invalid_tool_arguments');
+});
+
+test('wait_for_topup：携带 min_deposit_id 可立即捕获先到账充值；瞬时 503 自动重试', async () => {
+  let calls = 0;
+  let now = 3_000_000;
+  const r = await callLocalTool('wait_for_topup', { min_deposit_id: 41, timeout_seconds: 20, poll_interval_seconds: 2 }, {
+    apiKey: 'k-race',
+    nowImpl: () => now,
+    sleepImpl: async (ms) => { now += ms; },
+    fetchImpl: async (url) => {
+      if (url.includes('/topup/deposits')) {
+        calls += 1;
+        if (calls === 1) {
+          return { ok: false, status: 503, text: async () => JSON.stringify({ error: { code: 'unavailable' } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            items: [{ deposit_id: 42, status: 'credited', amount: '5.000000' }],
+            next_before: null,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ key_id: 'k1', plan: 'paid', balance_units: 50_000, balance_cu: 50_000_000 }),
+      };
+    },
+  });
+  assert.equal(r.isError, false);
+  assert.equal(calls, 2);
+  assert.equal(r.structuredContent.body.credited, true);
+  assert.equal(r.structuredContent.body.deposit.deposit_id, 42);
+});
+
+test('402 误伤防护：合约 execution reverted: Insufficient balance 绝不附加充值引导', async () => {
+  const rev = await callLocalTool('archive_call', {
+    chain: 'base_mainnet', to: addr, data: '0x', block: 'latest',
+  }, {
+    apiKey: 'k-rev',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        error: { code: 3, message: 'execution reverted: ERC20: Insufficient balance' },
+      }),
+    }),
+  });
+  assert.equal(rev.isError, true);
+  assert.equal(rev.structuredContent.topup_guidance, undefined);
+  assert.ok(!rev.content.some(c => c.text.includes('get_topup_invoice')));
 });
 
 test('wait_for_topup：轮询从 processing 到 credited 并返回最新余额', async () => {
