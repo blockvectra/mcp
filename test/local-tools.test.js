@@ -11,6 +11,8 @@ import {
   FREE_KEY_URL_HOSTED,
   KEYLESS_HINT_LINE,
   DATA_API_BASE,
+  CONSOLE_PAY_BASE,
+  X402_PURCHASE_ENDPOINT,
   callLocalTool,
   appendKeylessHint,
   createLocalToolsPolicy,
@@ -31,15 +33,25 @@ test('版本号已同步升级至 0.2.0', () => {
   assert.equal(packageJson.version, '0.2.0');
 });
 
-test('LOCAL_TOOLS 曝露 3 个链上记忆工具且各自含有严格 schema', () => {
+test('LOCAL_TOOLS 曝露 6 个本地工具（3 个链上记忆 + 3 个账单代付）且各自含有严格 schema', () => {
   const names = LOCAL_TOOLS.map(t => t.name);
-  assert.deepEqual(names.sort(), ['address_transactions', 'address_transfers', 'archive_call']);
+  assert.deepEqual(names.sort(), [
+    'address_transactions',
+    'address_transfers',
+    'archive_call',
+    'get_balance',
+    'get_topup_invoice',
+    'wait_for_topup',
+  ]);
+  const requiredTools = new Set(['address_transactions', 'address_transfers', 'archive_call']);
   for (const tool of LOCAL_TOOLS) {
     assert.equal(tool.inputSchema.type, 'object');
     assert.equal(tool.inputSchema.additionalProperties, false);
-    assert.ok(Array.isArray(tool.inputSchema.required) && tool.inputSchema.required.length > 0);
+    if (requiredTools.has(tool.name)) {
+      assert.ok(Array.isArray(tool.inputSchema.required) && tool.inputSchema.required.length > 0);
+    }
   }
-  assert.equal(LOCAL_TOOL_NAMES.size, 3);
+  assert.equal(LOCAL_TOOL_NAMES.size, 6);
 });
 
 test('工具描述与 schema 不包含「自建 / 代理 / Self-Hosted」等拓扑词', () => {
@@ -211,6 +223,9 @@ test('createLocalToolsPolicy：tools/list 响应合并 3 个本地工具，去�
   assert.ok(names.includes('address_transactions'));
   assert.ok(names.includes('address_transfers'));
   assert.ok(names.includes('archive_call'));
+  assert.ok(names.includes('get_balance'));
+  assert.ok(names.includes('get_topup_invoice'));
+  assert.ok(names.includes('wait_for_topup'));
   assert.equal(new Set(names).size, names.length, '不得重复合并');
   assert.equal(policy.pendingSize(), 0, 'pending 清理');
 });
@@ -368,4 +383,213 @@ test('桥接：无 Key 时远端 tools/call 成功响应尾部追加 1 行 mcp-h
   c.proc.stdin.end();
   assert.equal((await c.exited)[0], 0);
   assert.equal(c.stderr(), '');
+});
+
+// --- 账单代付闭环工具与 402 引导 ---
+
+test('get_balance：调用 GET /v1/account 并精确换算 USD 与预估可用时长', async () => {
+  let seenUrl, seenHeaders;
+  const r = await callLocalTool('get_balance', { estimated_cu_per_hour: 5_000_000 }, {
+    apiKey: 'k-bal',
+    fetchImpl: async (url, opts) => {
+      seenUrl = url;
+      seenHeaders = opts.headers;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          key_id: 'key_123',
+          plan: 'free',
+          balance_units: 30_000,
+          balance_cu: 30_000_000,
+          balance_as_of_age_ms: 120,
+          key: { cu_per_sec: 100, burst_cu: 200, cu_cap: null, cu_cap_remaining: null, expires_at: null },
+        }),
+      };
+    },
+  });
+  assert.equal(r.isError, false);
+  assert.equal(seenUrl, `${DATA_API_BASE}/account`);
+  assert.equal(seenHeaders['x-api-key'], 'k-bal');
+  assert.equal(r.structuredContent.body.balance_usd, '3.0000');
+  assert.equal(r.structuredContent.body.estimated_hours_remaining, 6);
+  assert.equal(r.structuredContent.body.exhausted, false);
+  assert.equal(r.structuredContent.body.next_action, null);
+});
+
+test('get_balance：余额耗尽时标记 exhausted=true 并指引调用 get_topup_invoice', async () => {
+  const r = await callLocalTool('get_balance', {}, {
+    apiKey: 'k-zero',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        key_id: 'key_zero',
+        plan: 'free',
+        balance_units: 0,
+        balance_cu: 0,
+        balance_as_of_age_ms: 50,
+        key: { cu_per_sec: 100, burst_cu: 200, cu_cap: null, cu_cap_remaining: null, expires_at: null },
+      }),
+    }),
+  });
+  assert.equal(r.isError, false);
+  assert.equal(r.structuredContent.body.exhausted, true);
+  assert.equal(r.structuredContent.body.next_action, 'call_get_topup_invoice');
+  assert.match(r.content[0].text, /get_topup_invoice/);
+});
+
+test('get_topup_invoice：调用 /v1/topup/deposit-address 并生成免登录代付页链接与交接文案', async () => {
+  let seenUrl;
+  const r = await callLocalTool('get_topup_invoice', { chain: 'base_mainnet', token: 'USDC', amount_usd: '5' }, {
+    apiKey: 'k-inv',
+    fetchImpl: async (url) => {
+      seenUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          address: addr,
+          min_deposit_usd: '0.010000',
+          deposits_url: `${DATA_API_BASE}/topup/deposits`,
+          networks: [
+            {
+              chain: 'base_mainnet',
+              chain_id: 8453,
+              name: 'Base',
+              typical_credit_seconds: 30,
+              explorer_tx_url: 'https://basescan.org/tx/{tx_hash}',
+              tokens: [{ symbol: 'USDC', contract, decimals: 6, min_amount_raw: '10000' }],
+            },
+          ],
+        }),
+      };
+    },
+  });
+  assert.equal(r.isError, false);
+  assert.equal(seenUrl, `${DATA_API_BASE}/topup/deposit-address`);
+  const body = r.structuredContent.body;
+  assert.ok(body.pay_url.startsWith(CONSOLE_PAY_BASE));
+  assert.match(body.pay_url, new RegExp(`addr=${addr}`));
+  assert.match(body.pay_url, /chain=base_mainnet/);
+  assert.match(body.pay_url, /token=USDC/);
+  assert.match(body.pay_url, /amount=5/);
+  assert.match(body.pay_url, /ref=mcp-invoice/);
+  assert.equal(body.recommended.min_amount_raw, '10000');
+  assert.equal(body.x402_endpoint, X402_PURCHASE_ENDPOINT);
+  assert.match(body.handoff_message, /console\.blockvectra\.com\/pay/);
+});
+
+test('get_topup_invoice：拒绝非法 chain / amount_usd / token', async () => {
+  const ctx = { apiKey: 'k', fetchImpl: async () => { throw new Error('unreached'); } };
+  for (const bad of [
+    { chain: 'BAD-CHAIN' },
+    { token: 'DAI' },
+    { amount_usd: '0' },
+    { amount_usd: '-5' },
+    { amount_usd: 'abc' },
+  ]) {
+    const r = await callLocalTool('get_topup_invoice', bad, ctx);
+    assert.equal(r.isError, true);
+    assert.equal(r.structuredContent.error, 'invalid_tool_arguments');
+  }
+});
+
+test('wait_for_topup：轮询从 processing 到 credited 并返回最新余额', async () => {
+  const txHash = '0x' + 'a'.repeat(64);
+  let depCalls = 0;
+  let now = 1_000_000;
+  const r = await callLocalTool('wait_for_topup', { tx_hash: txHash, timeout_seconds: 30, poll_interval_seconds: 2 }, {
+    apiKey: 'k-wait',
+    nowImpl: () => now,
+    sleepImpl: async (ms) => { now += ms; },
+    fetchImpl: async (url) => {
+      if (url.includes('/topup/deposits')) {
+        depCalls += 1;
+        const status = depCalls === 1 ? 'processing' : 'credited';
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            items: [{ deposit_id: 99, tx_hash: txHash, status, amount: '5.000000', credited_units: 50_000, credited_cu: 50_000_000 }],
+            next_before: null,
+          }),
+        };
+      }
+      if (url.includes('/account')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ key_id: 'k1', plan: 'paid', balance_units: 50_000, balance_cu: 50_000_000 }),
+        };
+      }
+      throw new Error(`unexpected url: ${url}`);
+    },
+  });
+  assert.equal(r.isError, false);
+  assert.equal(depCalls, 2);
+  assert.equal(r.structuredContent.body.credited, true);
+  assert.equal(r.structuredContent.body.balance_usd, '5.0000');
+});
+
+test('wait_for_topup：not_credited 立即中止并报错；超时返回 timed_out=true', async () => {
+  const txHash = '0x' + 'b'.repeat(64);
+  const rej = await callLocalTool('wait_for_topup', { tx_hash: txHash, timeout_seconds: 10 }, {
+    apiKey: 'k-rej',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        items: [{ deposit_id: 100, tx_hash: txHash, status: 'not_credited', reason: 'below_minimum' }],
+        next_before: null,
+      }),
+    }),
+  });
+  assert.equal(rej.isError, true);
+  assert.equal(rej.structuredContent.body.status, 'not_credited');
+  assert.equal(rej.structuredContent.body.reason, 'below_minimum');
+
+  let now = 2_000_000;
+  const timed = await callLocalTool('wait_for_topup', { min_deposit_id: 50, timeout_seconds: 4, poll_interval_seconds: 2 }, {
+    apiKey: 'k-to',
+    nowImpl: () => now,
+    sleepImpl: async (ms) => { now += ms; },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ items: [], next_before: null }),
+    }),
+  });
+  assert.equal(timed.isError, false);
+  assert.equal(timed.structuredContent.body.credited, false);
+  assert.equal(timed.structuredContent.body.timed_out, true);
+});
+
+test('402 exhausted 引导：本地工具 402 与远端工具 402 均自动附加 get_topup_invoice + x402 指引', async () => {
+  const local402 = await callLocalTool('address_transactions', {
+    chain: 'base_mainnet', address: addr, from_block: 1, to_block: 2,
+  }, {
+    apiKey: 'k-402',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 402,
+      text: async () => JSON.stringify({ error: { code: -32020, message: 'insufficient balance', data: { reason: 'balance_exhausted' } } }),
+    }),
+  });
+  assert.equal(local402.isError, true);
+  assert.ok(local402.structuredContent.topup_guidance);
+  assert.deepEqual(local402.structuredContent.topup_guidance.recommended_tools, ['get_topup_invoice', 'wait_for_topup']);
+  assert.equal(local402.structuredContent.topup_guidance.x402_endpoint, X402_PURCHASE_ENDPOINT);
+  assert.ok(local402.content.some(c => c.text.includes('get_topup_invoice') && c.text.includes('x402')));
+
+  const policy = createLocalToolsPolicy({ apiKey: 'k-402', fetchImpl: async () => { throw new Error(); }, local: () => {}, remote: () => {} });
+  policy.toServer({ jsonrpc: '2.0', id: 'r402', method: 'tools/call', params: { name: 'rpc_call', arguments: {} } });
+  const out = policy.toClient({
+    jsonrpc: '2.0',
+    id: 'r402',
+    result: { isError: true, content: [{ type: 'text', text: 'HTTP 402: balance_exhausted (-32020)' }] },
+  });
+  assert.ok(out.result.structuredContent.topup_guidance);
+  assert.ok(out.result.content.some(c => c.text.includes('get_topup_invoice')));
+  assert.ok(out.result.content.some(c => c.text.includes(X402_PURCHASE_ENDPOINT)));
 });

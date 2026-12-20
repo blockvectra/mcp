@@ -1,5 +1,24 @@
-// 本地「链上记忆」工具：直接调用 BlockVectra Data API / JSON-RPC。
+// 本地「链上记忆」与商业化账单代付工具：直接调用 BlockVectra Data API / JSON-RPC / Account / Top-up API。
 // 与远端桥接并存：tools/list 响应会追加这些工具；tools/call 命中本地工具时在本地直调。
+
+import {
+  BILLING_TOOLS,
+  buildTopupGuidance,
+  createBillingHandlers,
+  formatTopupGuidanceText,
+} from './billing-tools.js';
+
+export {
+  API_BASE,
+  BILLING_TOOLS,
+  CONSOLE_PAY_BASE,
+  UNITS_PER_USD,
+  X402_PURCHASE_ENDPOINT,
+  buildPublicPayUrl,
+  buildTopupGuidance,
+  formatTopupGuidanceText,
+  formatUnitsToUsd,
+} from './billing-tools.js';
 
 export const DATA_API_BASE = 'https://api.blockvectra.com/v1';
 export const FREE_KEY_URL_HOSTED = 'https://blockvectra.com/get-api-key/?ref=mcp-hosted';
@@ -76,6 +95,7 @@ export const LOCAL_TOOLS = Object.freeze([
     description: '在指定历史区块执行只读 eth_call（JSON-RPC），用于读取旧区块的合约状态（链上记忆）。',
     inputSchema: archiveCallSchema,
   },
+  ...BILLING_TOOLS,
 ]);
 
 export const LOCAL_TOOL_NAMES = new Set(LOCAL_TOOLS.map(t => t.name));
@@ -179,13 +199,60 @@ async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetch
   }
 }
 
+const PAYMENT_REQUIRED_RE = /\b402\b|-32020|insufficient balance|balance_exhausted|free_grant_exhausted/i;
+
+export function isPaymentRequiredResponse({ status, body } = {}) {
+  if (status === 402) return true;
+  if (!body || typeof body !== 'object') return false;
+  const err = body.error;
+  if (err && typeof err === 'object') {
+    if (err.code === -32020) return true;
+    const reason = err.data?.reason || err.reason || err.code || err.message;
+    if (typeof reason === 'string' && PAYMENT_REQUIRED_RE.test(reason)) return true;
+  }
+  return false;
+}
+
+export function appendPaymentRequiredGuidance(result) {
+  if (!result || typeof result !== 'object') return result;
+  if (result.structuredContent?.topup_guidance) return result;
+  const guidanceText = formatTopupGuidanceText();
+  const content = Array.isArray(result.content) ? result.content : [];
+  const alreadyHasText = content.some(
+    c => c && typeof c.text === 'string' && c.text.includes('get_topup_invoice'),
+  );
+  return {
+    ...result,
+    content: alreadyHasText ? content : [...content, { type: 'text', text: guidanceText }],
+    structuredContent: {
+      ...(result.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : {}),
+      topup_guidance: buildTopupGuidance(),
+    },
+  };
+}
+
+export function isPaymentRequiredToolResult(result) {
+  if (!result || typeof result !== 'object') return false;
+  if (result.structuredContent?.status === 402) return true;
+  if (isPaymentRequiredResponse(result.structuredContent)) return true;
+  if (!result.isError) return false;
+  const texts = Array.isArray(result.content)
+    ? result.content.map(c => (c && typeof c.text === 'string' ? c.text : '')).join('\n')
+    : '';
+  return PAYMENT_REQUIRED_RE.test(texts);
+}
+
 function toolResultFromResponse(label, { ok, status, body }) {
   const text = `${label}（HTTP ${status}）：\n${JSON.stringify(body, null, 2)}`;
-  return {
+  const base = {
     isError: !ok,
     content: [{ type: 'text', text }],
     structuredContent: { status, body },
   };
+  if (!ok && isPaymentRequiredResponse({ status, body })) {
+    return appendPaymentRequiredGuidance(base);
+  }
+  return base;
 }
 
 async function handleAddressTransactions(args, ctx) {
@@ -274,11 +341,14 @@ async function handleArchiveCall(args, ctx) {
   if (!response.ok) return toolResultFromResponse(label, response);
   const rpc = response.body;
   if (rpc && rpc.error) {
-    return {
+    const base = {
       isError: true,
       content: [{ type: 'text', text: `${label} JSON-RPC 错误：\n${JSON.stringify(rpc.error, null, 2)}` }],
       structuredContent: { status: response.status, body: rpc },
     };
+    return isPaymentRequiredResponse({ status: response.status, body: rpc })
+      ? appendPaymentRequiredGuidance(base)
+      : base;
   }
   return {
     isError: false,
@@ -287,21 +357,31 @@ async function handleArchiveCall(args, ctx) {
   };
 }
 
+const BILLING_HANDLERS = createBillingHandlers({
+  validateAgainstSchema,
+  invalidArgs,
+  requestJson,
+  toolResultFromResponse,
+});
+
 const HANDLERS = {
   address_transactions: handleAddressTransactions,
   address_transfers: handleAddressTransfers,
   archive_call: handleArchiveCall,
+  ...BILLING_HANDLERS,
 };
 
 export async function callLocalTool(name, args, {
   apiKey,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  sleepImpl,
+  nowImpl,
 } = {}) {
   if (!LOCAL_TOOL_NAMES.has(name)) throw new Error(`unknown local tool: ${name}`);
   if (!apiKey) return keylessError();
   try {
-    return await HANDLERS[name](args || {}, { apiKey, fetchImpl, timeoutMs });
+    return await HANDLERS[name](args || {}, { apiKey, fetchImpl, timeoutMs, sleepImpl, nowImpl });
   } catch (err) {
     const message = err && err.name === 'AbortError'
       ? `${name}：请求超时（${timeoutMs}ms）`
@@ -370,8 +450,17 @@ export function createLocalToolsPolicy({ apiKey, fetchImpl = globalThis.fetch, t
         for (const t of LOCAL_TOOLS) if (!existing.has(t.name)) merged.push(t);
         return { ...message, result: { ...message.result, tools: merged } };
       }
-      if (entry.kind === 'call' && !hasKey && message.result) {
-        return { ...message, result: appendKeylessHint(message.result) };
+      if (entry.kind === 'call' && message.result) {
+        let result = message.result;
+        if (isPaymentRequiredToolResult(result)) {
+          result = appendPaymentRequiredGuidance(result);
+        }
+        if (!hasKey) {
+          result = appendKeylessHint(result);
+        }
+        if (result !== message.result) {
+          return { ...message, result };
+        }
       }
       return message;
     },

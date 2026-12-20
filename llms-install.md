@@ -8,7 +8,7 @@ For documentation only, use `https://docs.blockvectra.com/mcp/docs` with Streama
 
 The instructions below configure the full `/mcp` connection. For a documentation-only remote connection, substitute the `/mcp/docs` URL and the distinct server name in your client's remote settings. Verify it with `read_doc({"path":"guides/mcp-server","lang":"en"})`; skip the chain-discovery and API-key steps. With ToolHive, keep `--target-uri` set to the origin and put `/mcp/docs` on the loopback client URL. Local stdio commands and packaged plugins below keep their existing scopes.
 
-Use the full `https://docs.blockvectra.com/mcp` connection for chain discovery, RPC, indexed data or account tools. Keep separate names if you configure both.
+Use the full `https://docs.blockvectra.com/mcp` connection for chain discovery, RPC, indexed data or account tools. Keep separate names if you configure both. When using the local `@blockvectra/mcp` stdio bridge (`npx -y @blockvectra/mcp`), you also get local on-chain memory tools (`address_transactions`, `address_transfers`, `archive_call`) and billing handoff tools (`get_balance`, `get_topup_invoice`, `wait_for_topup`) with automatic `402` top-up guidance.
 
 ## Gemini CLI documentation connection
 

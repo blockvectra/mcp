@@ -23,6 +23,15 @@ npx -y @blockvectra/mcp init --client cursor,claude-code --dry-run
 
 Need an API key? Get a free `$3` (30M CU) key in 10 seconds (no card required): [blockvectra.com/get-api-key](https://blockvectra.com/get-api-key/?ref=gh-mcp).
 
+### Local billing & human-handoff top-up tools (`0.2.0`)
+
+When running via the local stdio bridge (`@blockvectra/mcp`), three billing tools are registered alongside on-chain memory tools (`address_transactions`, `address_transfers`, `archive_call`):
+
+- `get_balance` — free balance & CU lookup via `GET /v1/account` (0 CU charged).
+- `get_topup_invoice` — fetches your deposit address via `GET /v1/topup/deposit-address` and returns a login-free shareable payment URL (`https://console.blockvectra.com/pay/?addr=...`) for a human sponsor or mobile wallet.
+- `wait_for_topup` — polls `GET /v1/topup/deposits` and `GET /v1/account` until on-chain funds credit and your API key resumes automatically.
+- Automatic `402` guidance — when any local or remote tool returns HTTP `402` / `balance_exhausted`, the bridge appends structured next steps pointing to `get_topup_invoice`, `wait_for_topup`, and Base/USDC `x402` (`POST /v1/topup/x402/purchase`).
+
 ## Full MCP (`v2.0.0`) — 15 tools & coding-agent quick config
 
 Connect directly to `https://docs.blockvectra.com/mcp` (Streamable HTTP, `serverInfo.version: 2.0.0`) for all 15 tools: chain discovery, multi-chain EVM JSON-RPC, indexed Data API, CU pricing, status, and docs. Coding clients without a local wallet (Cursor, Claude Code, Codex, Windsurf, Cline) receive a browser-first 3-step onboarding link (`?ref=mcp-docs-browser`) from `how_to_get_api_key` — no wallet setup required.
