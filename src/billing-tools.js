@@ -1,11 +1,12 @@
-// 商业化账单与免登录代付工具：直连 BlockVectra /v1/account 与 /v1/topup/* 真实端点。
+// 商业化账单与代付工具：直连 BlockVectra /v1/account 与 /v1/topup/* 真实端点。
 
 export const API_BASE = 'https://api.blockvectra.com/v1';
-export const CONSOLE_PAY_BASE = 'https://console.blockvectra.com/pay/';
+export const CONSOLE_BILLING_URL = 'https://console.blockvectra.com/billing/';
 export const X402_PURCHASE_ENDPOINT = 'https://api.blockvectra.com/v1/topup/x402/purchase';
 export const UNITS_PER_USD = 10_000;
 
 const CHAIN_RE = /^[a-z0-9_]{2,40}$/;
+const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 const AMOUNT_USD_RE = /^(?:0|[1-9]\d{0,6})(?:\.\d{1,6})?$/;
 
@@ -36,7 +37,7 @@ const getTopupInvoiceSchema = {
     },
     amount_usd: {
       type: 'string',
-      description: '可选：建议充值美元金额（如 "5" 或 "20.00"），仅用于生成代付页提示金额',
+      description: '可选：建议充值美元金额（如 "5" 或 "20.00"），必须不低于服务端 min_deposit_usd',
     },
   },
 };
@@ -52,13 +53,13 @@ const waitForTopupSchema = {
     min_deposit_id: {
       type: 'integer',
       minimum: 0,
-      description: '可选：仅跟踪 deposit_id 严格大于该值的新充值记录',
+      description: '强烈建议传入 get_topup_invoice 返回的 wait_args.min_deposit_id，避免先入账后轮询漏检',
     },
     timeout_seconds: {
       type: 'integer',
       minimum: 1,
-      maximum: 120,
-      description: '可选：最大等待秒数（1-120，默认 60）',
+      maximum: 55,
+      description: '可选：最大等待秒数（1-55，默认 45，确保不超过 MCP 客户端默认 60s 超时）',
     },
     poll_interval_seconds: {
       type: 'integer',
@@ -77,12 +78,12 @@ export const BILLING_TOOLS = Object.freeze([
   },
   {
     name: 'get_topup_invoice',
-    description: '获取专属链上充值地址、支持网络与 min_amount_raw，并生成可一键转发给人类资方或手机钱包的免登录代付页链接（console.blockvectra.com/pay/）。',
+    description: '获取权威链上充值地址、官方代币合约与 min_amount_raw，生成可交接人类资方的转账说明及 wait_for_topup 基线参数（wait_args.min_deposit_id）。',
     inputSchema: getTopupInvoiceSchema,
   },
   {
     name: 'wait_for_topup',
-    description: '轮询确认链上充值入账（GET /v1/topup/deposits + GET /v1/account），到账后立即返回最新余额并提示恢复调用。',
+    description: '轮询确认链上充值入账（GET /v1/topup/deposits + GET /v1/account），支持瞬时错误重试，到账后立即返回最新余额并提示恢复调用。',
     inputSchema: waitForTopupSchema,
   },
 ]);
@@ -96,27 +97,16 @@ export function formatUnitsToUsd(balanceUnits) {
   return `${negative ? '-' : ''}${whole}.${frac}`;
 }
 
-export function buildPublicPayUrl({ address, chain, token, amountUsd, ref = 'mcp-invoice' }) {
-  const url = new URL(CONSOLE_PAY_BASE);
-  url.searchParams.set('addr', address);
-  if (chain && CHAIN_RE.test(chain)) url.searchParams.set('chain', chain);
-  if (token) url.searchParams.set('token', String(token).toUpperCase());
-  if (amountUsd && AMOUNT_USD_RE.test(amountUsd) && Number(amountUsd) > 0) {
-    url.searchParams.set('amount', amountUsd);
-  }
-  if (ref) url.searchParams.set('ref', ref);
-  return url.toString();
-}
-
 export function buildTopupGuidance() {
   return {
     reason: 'balance_exhausted',
     next_steps: [
-      '调用 get_topup_invoice 获取专属充值地址与免登录代付页链接（console.blockvectra.com/pay/），可直接转发给人类资方或使用手机钱包扫码支付（$0.01 起充，余额永不过期）。',
-      '完成转账后调用 wait_for_topup 等待链上入账确认，到账后原 API Key 自动解锁恢复调用。',
-      `若环境已开启 x402 按次微支付，也可通过 Base / USDC 调用 ${X402_PURCHASE_ENDPOINT}。`,
+      '若本环境无私钥转账权限，优先调用 get_topup_invoice 获取权威收款地址、官方代币合约与转账说明交接人类资方（按量余额永不过期）。',
+      '人类资方完成转账后，携带 get_topup_invoice 返回的 wait_args.min_deposit_id 调用 wait_for_topup 确认入账并自动恢复。',
+      `仅当本环境已配置 Base / USDC 自动支付能力时，可直接走 x402 按次微支付：${X402_PURCHASE_ENDPOINT}。`,
     ],
     recommended_tools: ['get_topup_invoice', 'wait_for_topup'],
+    console_billing_url: CONSOLE_BILLING_URL,
     x402_endpoint: X402_PURCHASE_ENDPOINT,
   };
 }
@@ -124,7 +114,7 @@ export function buildTopupGuidance() {
 export function formatTopupGuidanceText() {
   const g = buildTopupGuidance();
   return [
-    '余额不足（HTTP 402），建议按以下路径自助恢复：',
+    '余额不足（HTTP 402），建议按以下优先级自助恢复：',
     `1) ${g.next_steps[0]}`,
     `2) ${g.next_steps[1]}`,
     `3) ${g.next_steps[2]}`,
@@ -174,7 +164,12 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
     const balanceUnits = typeof body.balance_units === 'number' ? body.balance_units : null;
     const balanceCu = typeof body.balance_cu === 'number' ? body.balance_cu : null;
     const balanceUsd = formatUnitsToUsd(balanceUnits);
-    const exhausted = (balanceUnits !== null && balanceUnits <= 0) || (balanceCu !== null && balanceCu <= 0);
+    const exhausted =
+      balanceUnits !== null && balanceCu !== null
+        ? balanceUnits <= 0 && balanceCu <= 0
+        : balanceUnits !== null
+          ? balanceUnits <= 0
+          : balanceCu !== null && balanceCu <= 0;
     const estimatedHoursRemaining =
       args.estimated_cu_per_hour && balanceCu !== null
         ? Number((Math.max(0, balanceCu) / args.estimated_cu_per_hour).toFixed(2))
@@ -201,7 +196,7 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
       lines.push(`按 ${args.estimated_cu_per_hour} CU/h 估算剩余可用时长：约 ${estimatedHoursRemaining} 小时`);
     }
     if (exhausted) {
-      lines.push('当前余额已耗尽，请调用 get_topup_invoice 获取免登录代付页链接并转发给人类资方完成充值。');
+      lines.push('当前余额已耗尽，请调用 get_topup_invoice 获取权威收款地址与转账说明交接人类资方完成充值。');
     }
     lines.push(JSON.stringify(summary, null, 2));
 
@@ -228,18 +223,35 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
     if (!res.ok) return toolResultFromResponse('get_topup_invoice', res);
 
     const body = res.body || {};
-    const address = typeof body.address === 'string' ? body.address : '';
+    const rawAddress = typeof body.address === 'string' ? body.address.trim() : '';
+    const address = ADDR_RE.test(rawAddress) ? rawAddress : '';
+    const minDepositUsd = typeof body.min_deposit_usd === 'string' ? body.min_deposit_usd : null;
+
+    if (args.amount_usd !== undefined && minDepositUsd !== null) {
+      const minNum = Number(minDepositUsd);
+      if (Number.isFinite(minNum) && Number(args.amount_usd) < minNum) {
+        return invalidArgs(`amount_usd（$${args.amount_usd}）低于服务端最低起充额（$${minDepositUsd}）`);
+      }
+    }
+
+    // Fail-open 拉取当前最新 deposit_id 作为 wait_for_topup 基线，根治「人类先入账、后调用 wait」竞态。
+    let baselineDepositId = 0;
+    try {
+      const depRes = await requestJson(`${API_BASE}/topup/deposits?limit=1`, ctx);
+      if (depRes.ok && Array.isArray(depRes.body?.items) && depRes.body.items.length > 0) {
+        const latest = depRes.body.items[0];
+        if (typeof latest?.deposit_id === 'number') {
+          baselineDepositId = latest.status === 'processing'
+            ? Math.max(0, latest.deposit_id - 1)
+            : latest.deposit_id;
+        }
+      }
+    } catch {
+      baselineDepositId = 0;
+    }
+
     const networks = Array.isArray(body.networks) ? body.networks : [];
     const selected = selectRecommendedNetwork(networks, args.chain, args.token);
-
-    const payUrl = address
-      ? buildPublicPayUrl({
-          address,
-          chain: selected?.network.chain ?? args.chain,
-          token: selected?.token.symbol ?? args.token,
-          amountUsd: args.amount_usd,
-        })
-      : null;
 
     const recommended = selected
       ? {
@@ -254,30 +266,36 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
         }
       : null;
 
-    const handoffMessage = payUrl
+    const minText = minDepositUsd ? `$${minDepositUsd}` : '以 /v1/topup/status 实时最低起充额为准';
+    const amountLine = args.amount_usd ? `建议转账金额：$${args.amount_usd} USD 等值稳定币` : null;
+
+    const handoffMessage = address
       ? [
-          `请打开免登录代付页为 BlockVectra API Key 充值（无需登录，到账自动解锁）：${payUrl}`,
+          '请使用钱包或交易所向以下 BlockVectra 专属充值地址转入官方支持的稳定币（到账后自动入账至对应账户，余额永不过期）：',
+          `收款地址（EVM）：${address}`,
           recommended
-            ? `推荐网络：${recommended.name}（${recommended.chain} / chainId ${recommended.chain_id}） · 币种：${recommended.token} · 最低起充：$${body.min_deposit_usd ?? '0.01'}`
-            : `最低起充：$${body.min_deposit_usd ?? '0.01'}`,
-          `收款地址：${address}`,
+            ? `推荐网络：${recommended.name}（${recommended.chain} / chainId ${recommended.chain_id}） · 币种：${recommended.token} · 官方合约：${recommended.contract} · 最低起充：${minText}`
+            : `最低起充：${minText}`,
+          ...(amountLine ? [amountLine] : []),
+          `账户主人也可在官方控制台核对同一地址：${CONSOLE_BILLING_URL}`,
         ].join('\n')
-      : '当前暂无可用的链上充值地址。';
+      : '当前未获取到合法的链上充值地址，请稍后重试或登录控制台核查。';
 
     const payload = {
-      address,
-      min_deposit_usd: body.min_deposit_usd ?? null,
+      address: address || null,
+      min_deposit_usd: minDepositUsd,
       deposits_url: body.deposits_url ?? `${API_BASE}/topup/deposits`,
-      pay_url: payUrl,
+      console_billing_url: CONSOLE_BILLING_URL,
       recommended,
       networks,
+      wait_args: { min_deposit_id: baselineDepositId },
       handoff_message: handoffMessage,
       x402_endpoint: X402_PURCHASE_ENDPOINT,
-      next_step: '完成链上转账后，调用 wait_for_topup 等待入账并自动恢复调用。',
+      next_step: `完成链上转账后，请携带 min_deposit_id=${baselineDepositId} 调用 wait_for_topup 等待入账并自动恢复调用。`,
     };
 
     return {
-      isError: false,
+      isError: !address,
       content: [
         {
           type: 'text',
@@ -295,7 +313,7 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
       return invalidArgs('tx_hash 必须是 0x 开头的 64 位十六进制交易哈希');
     }
 
-    const timeoutSeconds = args.timeout_seconds ?? 60;
+    const timeoutSeconds = args.timeout_seconds ?? 45;
     const pollIntervalSeconds = args.poll_interval_seconds ?? 5;
     const sleepImpl = ctx.sleepImpl || ((ms) => new Promise(resolve => setTimeout(resolve, ms)));
     const nowImpl = ctx.nowImpl || (() => Date.now());
@@ -309,14 +327,41 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
 
     let baselineId = typeof args.min_deposit_id === 'number' ? args.min_deposit_id : null;
     const deadlineMs = nowImpl() + timeoutSeconds * 1000;
+    const maxAttempts = Math.ceil(timeoutSeconds / pollIntervalSeconds) + 2;
     let attempts = 0;
     let lastProcessing = null;
+    let lastTransientError = null;
 
-    while (true) {
+    while (attempts < maxAttempts) {
+      const remainingBeforeReq = deadlineMs - nowImpl();
+      if (attempts > 0 && remainingBeforeReq <= 0) break;
+
       attempts += 1;
-      const depRes = await requestJson(buildDepositsUrl(), ctx);
-      if (!depRes.ok) return toolResultFromResponse('wait_for_topup', depRes);
+      const reqTimeoutMs = Math.min(ctx.timeoutMs, Math.max(1000, remainingBeforeReq > 0 ? remainingBeforeReq : 1000));
+      let depRes;
+      try {
+        depRes = await requestJson(buildDepositsUrl(), { ...ctx, timeoutMs: reqTimeoutMs });
+      } catch {
+        lastTransientError = 'network_error';
+        const rem = deadlineMs - nowImpl();
+        if (rem <= 0) break;
+        await sleepImpl(Math.min(pollIntervalSeconds * 1000, rem));
+        continue;
+      }
 
+      if (!depRes.ok) {
+        const retryable = depRes.status === 429 || depRes.status >= 500;
+        if (retryable) {
+          lastTransientError = `http_${depRes.status}`;
+          const rem = deadlineMs - nowImpl();
+          if (rem <= 0) break;
+          await sleepImpl(Math.min(pollIntervalSeconds * 1000, rem));
+          continue;
+        }
+        return toolResultFromResponse('wait_for_topup', depRes);
+      }
+
+      lastTransientError = null;
       const items = Array.isArray(depRes.body?.items) ? depRes.body.items : [];
 
       if (baselineId === null && !args.tx_hash) {
@@ -340,8 +385,12 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
       const credited = candidates.find(item => item.status === 'credited');
       if (credited) {
         let account = null;
+        const accRem = deadlineMs - nowImpl();
         try {
-          const accRes = await requestJson(`${API_BASE}/account`, ctx);
+          const accRes = await requestJson(`${API_BASE}/account`, {
+            ...ctx,
+            timeoutMs: Math.min(ctx.timeoutMs, Math.max(1000, accRem > 0 ? accRem : 3000)),
+          });
           if (accRes.ok) account = accRes.body;
         } catch {
           account = null;
@@ -384,27 +433,28 @@ export function createBillingHandlers({ validateAgainstSchema, invalidArgs, requ
       if (processing) lastProcessing = processing;
 
       const remainingMs = deadlineMs - nowImpl();
-      if (remainingMs <= 0) {
-        const resultBody = {
-          credited: false,
-          timed_out: true,
-          status: lastProcessing ? 'processing' : 'pending',
-          attempts,
-          baseline_deposit_id: baselineId,
-          latest_processing: lastProcessing,
-          message: lastProcessing
-            ? '已检测到链上转账正在确认中，但在本次等待窗口内尚未完成入账；请稍后再次调用 wait_for_topup。'
-            : '在等待时间内暂未检测到新充值入账；如尚未付款，可调用 get_topup_invoice 获取免登录代付页链接。',
-        };
-        return {
-          isError: false,
-          content: [{ type: 'text', text: `${resultBody.message}\n${JSON.stringify(resultBody, null, 2)}` }],
-          structuredContent: { status: 200, body: resultBody },
-        };
-      }
+      if (remainingMs <= 0) break;
 
       await sleepImpl(Math.min(pollIntervalSeconds * 1000, remainingMs));
     }
+
+    const resultBody = {
+      credited: false,
+      timed_out: true,
+      status: lastProcessing ? 'processing' : 'pending',
+      attempts,
+      baseline_deposit_id: baselineId,
+      latest_processing: lastProcessing,
+      last_transient_error: lastTransientError,
+      message: lastProcessing
+        ? '已检测到链上转账正在确认中，但在本次等待窗口内尚未完成入账；请稍后再次携带同一 min_deposit_id 调用 wait_for_topup。'
+        : '在等待时间内暂未检测到新充值入账；如尚未付款，可调用 get_topup_invoice 获取权威收款地址与转账说明。',
+    };
+    return {
+      isError: false,
+      content: [{ type: 'text', text: `${resultBody.message}\n${JSON.stringify(resultBody, null, 2)}` }],
+      structuredContent: { status: 200, body: resultBody },
+    };
   }
 
   return {

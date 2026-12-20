@@ -28,7 +28,7 @@ Need an API key? Get a free `$3` (30M CU) key in 10 seconds (no card required): 
 When running via the local stdio bridge (`@blockvectra/mcp`), three billing tools are registered alongside on-chain memory tools (`address_transactions`, `address_transfers`, `archive_call`):
 
 - `get_balance` — free balance & CU lookup via `GET /v1/account` (0 CU charged).
-- `get_topup_invoice` — fetches your deposit address via `GET /v1/topup/deposit-address` and returns a login-free shareable payment URL (`https://console.blockvectra.com/pay/?addr=...`) for a human sponsor or mobile wallet.
+- `get_topup_invoice` — fetches your deposit address via `GET /v1/topup/deposit-address` and returns an authoritative human-handoff transfer guide (address, official token contract, `min_amount_raw`) plus `wait_args.min_deposit_id`.
 - `wait_for_topup` — polls `GET /v1/topup/deposits` and `GET /v1/account` until on-chain funds credit and your API key resumes automatically.
 - Automatic `402` guidance — when any local or remote tool returns HTTP `402` / `balance_exhausted`, the bridge appends structured next steps pointing to `get_topup_invoice`, `wait_for_topup`, and Base/USDC `x402` (`POST /v1/topup/x402/purchase`).
 
