@@ -21,6 +21,15 @@ npx -y @blockvectra/mcp init --client cursor,claude-code --dry-run
 
 还没有 API Key？10 秒免卡领 `$3`（30M CU）免费额度：[blockvectra.com/get-api-key](https://blockvectra.com/get-api-key/?ref=mcp-cli-init)。
 
+### 本地账单查询与免登录代付工具（`0.2.0`）
+
+通过本地 stdio 桥接（`@blockvectra/mcp`）运行时，除链上记忆工具（`address_transactions`、`address_transfers`、`archive_call`）外，还内置 3 个账单与代付工具：
+
+- `get_balance`：免费调用 `GET /v1/account` 查询余额（units / USD / CU）与预估剩余可用时长（不扣 CU）。
+- `get_topup_invoice`：调用 `GET /v1/topup/deposit-address` 返回收款地址、各链 `min_amount_raw` 及可一键转发给人类资方或手机钱包的免登录代付链接（`https://console.blockvectra.com/pay/?addr=...`）。
+- `wait_for_topup`：轮询 `GET /v1/topup/deposits` 与 `GET /v1/account`，链上入账后立即确认并恢复调用。
+- `402` 余额耗尽自动引导：任意本地或远端工具命中 HTTP `402` / `balance_exhausted` 时，自动附带 `get_topup_invoice`、`wait_for_topup` 与 Base/USDC `x402`（`POST /v1/topup/x402/purchase`）结构化恢复指引。
+
 ## 仅查文档的远程连接
 
 需要带来源链接的接入说明时，可通过 Streamable HTTP 直接连接 `https://docs.blockvectra.com/mcp/docs`。它只提供 `search_docs` 和 `read_doc`，不需要 BlockVectra 账号或 API key，也不需要安装本地桥接或软件包。
