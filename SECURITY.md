@@ -2,7 +2,7 @@
 
 This repository contains the MIT-licensed local stdio bridge and client integration metadata for BlockVectra MCP. The hosted MCP service is operated by BlockVectra.
 
-If you think you have found a vulnerability in this repository or in the hosted MCP service, email blockvectra@gmail.com. Please do not post vulnerability details in public issues or discussions.
+If you think you have found a vulnerability in this repository or in the hosted MCP service, email security@blockvectra.com. Please do not post vulnerability details in public issues or discussions.
 
 A useful report includes:
 
