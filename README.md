@@ -4,7 +4,7 @@
 
 Remote [Model Context Protocol](https://modelcontextprotocol.io) server for [BlockVectra](https://blockvectra.com/en/agents/?ref=gh-mcp): multi-chain EVM JSON-RPC, indexed Data API, docs, CU pricing and status. Documentation, discovery, pricing and status need no API key. Keyless RPC depends on each chain's public method policy; indexed Data API and account tools require your own BlockVectra API key.
 
-[中文](README.zh.md)
+[Chinese documentation](README.zh.md)
 
 ## One-command local setup (`init`)
 
@@ -27,10 +27,11 @@ Need an API key? Get a free `$3` (30M CU) key in 10 seconds (no card required): 
 
 When running via the local stdio bridge (`@blockvectra/mcp`), three billing tools are registered alongside on-chain memory tools (`address_transactions`, `address_transfers`, `archive_call`):
 
-- `get_balance` — free balance & CU lookup via `GET /v1/account` (0 CU charged).
-- `get_topup_invoice` — fetches your deposit address via `GET /v1/topup/deposit-address` and returns an authoritative human-handoff transfer guide (address, official token contract, `min_amount_raw`) plus `wait_args.min_deposit_id`.
-- `wait_for_topup` — polls `GET /v1/topup/deposits` and `GET /v1/account` until on-chain funds credit and your API key resumes automatically.
-- Automatic `402` guidance — when any local or remote tool returns HTTP `402` / `balance_exhausted`, the bridge appends structured next steps pointing to `get_topup_invoice`, `wait_for_topup`, and Base/USDC `x402` (`POST /v1/topup/x402/purchase`).
+- `get_balance` — free balance & CU lookup via `GET /v1/account` (0 CU charged), with an optional estimate of the remaining hours.
+- `get_topup_invoice` — fetches your deposit address via `GET /v1/topup/deposit-address` and returns transfer instructions with the token contract, the minimum in token and raw units, and `wait_args.min_deposit_id` when history is available. Check any unverified contract before sending. A chain or token closed for deposits returns an error.
+- `wait_for_topup` — use the invoice's `min_deposit_id` for a new deposit or `tx_hash` for a specific transfer. The tool polls `GET /v1/topup/deposits` and checks `GET /v1/account` after credit. Retry only when `ready_to_retry` is true.
+- Automatic `402` guidance — when any local or remote tool returns HTTP `402` / `balance_exhausted`, the bridge appends structured next steps pointing to `get_topup_invoice`, `wait_for_topup`, and Base/USDC `x402`.
+- `x402` check — pass `amount_usd` to `get_topup_invoice` to request an unpaid quote from `POST /v1/topup/x402/purchase?amount=<USDC atomic units>`. Use `x402.purchase_url` only when `x402.status` is `available`. These tools never sign or send a payment. x402 credits the account of the wallet that signs the payment, so it restores your API key only when that wallet owns the same account.
 
 ## Full MCP (`v2.0.0`) — 15 tools & coding-agent quick config
 

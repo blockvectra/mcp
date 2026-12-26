@@ -25,10 +25,11 @@ npx -y @blockvectra/mcp init --client cursor,claude-code --dry-run
 
 通过本地 stdio 桥接（`@blockvectra/mcp`）运行时，除链上记忆工具（`address_transactions`、`address_transfers`、`archive_call`）外，还内置 3 个账单与代付工具：
 
-- `get_balance`：免费调用 `GET /v1/account` 查询余额（units / USD / CU）与预估剩余可用时长（不扣 CU）。
-- `get_topup_invoice`：调用 `GET /v1/topup/deposit-address` 返回权威收款地址、官方代币合约、各链 `min_amount_raw`、可转发人类资方的转账说明及 `wait_args.min_deposit_id`。
-- `wait_for_topup`：轮询 `GET /v1/topup/deposits` 与 `GET /v1/account`，链上入账后立即确认并恢复调用。
-- `402` 余额耗尽自动引导：任意本地或远端工具命中 HTTP `402` / `balance_exhausted` 时，自动附带 `get_topup_invoice`、`wait_for_topup` 与 Base/USDC `x402`（`POST /v1/topup/x402/purchase`）结构化恢复指引。
+- `get_balance`：免费调用 `GET /v1/account` 查询余额（units / USD / CU，不扣 CU），可选预估剩余可用时长。
+- `get_topup_invoice`：调用 `GET /v1/topup/deposit-address` 返回权威收款地址、官方代币合约、各链 `min_amount_raw`、可转发人类资方的转账说明及 `wait_args.min_deposit_id`。指定的链或币种未开放充值时直接报错，不会改用其他选项。
+- `wait_for_topup`：轮询 `GET /v1/topup/deposits` 与 `GET /v1/account`，确认入账后通过 `ready_to_retry` 说明能否重试原请求。
+- `402` 余额耗尽自动引导：任意本地或远端工具命中 HTTP `402` / `balance_exhausted` 时，自动附带 `get_topup_invoice`、`wait_for_topup` 与 Base/USDC `x402` 结构化恢复指引。
+- `x402` 可用性检查：向 `get_topup_invoice` 传入 `amount_usd`，即向 `POST /v1/topup/x402/purchase?amount=<USDC 最小单位>` 请求一份未付款报价。仅当 `x402.status` 为 `available` 时才使用 `x402.purchase_url`。这些工具不会签名或付款。x402 入账到签名付款的钱包所属账户，只有该钱包与当前 API key 属于同一账户时，才能恢复该 key。
 
 ## 仅查文档的远程连接
 

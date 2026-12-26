@@ -1,5 +1,5 @@
-// 本地「链上记忆」与商业化账单代付工具：直接调用 BlockVectra Data API / JSON-RPC / Account / Top-up API。
-// 与远端桥接并存：tools/list 响应会追加这些工具；tools/call 命中本地工具时在本地直调。
+// Local on-chain memory and billing tools: call the BlockVectra Data API, JSON-RPC, Account and Top-up API directly.
+// They coexist with the remote bridge: tools/list responses include them, and tools/call for them is handled locally.
 
 import {
   BILLING_TOOLS,
@@ -21,7 +21,7 @@ export {
 
 export const DATA_API_BASE = 'https://api.blockvectra.com/v1';
 export const FREE_KEY_URL_HOSTED = 'https://blockvectra.com/get-api-key/?ref=mcp-hosted';
-export const KEYLESS_HINT_LINE = `提示：配置免费 $3 API Key（30M CU，无需绑卡）即可解锁完整 Data API 与历史状态：${FREE_KEY_URL_HOSTED}`;
+export const KEYLESS_HINT_LINE = `Tip: a free $3 API key (30M CU, no card required) unlocks the full Data API and historical state: ${FREE_KEY_URL_HOSTED}`;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
 const CHAIN_RE = /^[a-z0-9_]+$/;
@@ -35,14 +35,14 @@ const addressTransactionsSchema = {
   additionalProperties: false,
   required: ['chain', 'address', 'from_block', 'to_block'],
   properties: {
-    chain: { type: 'string', description: '链 slug（如 base_mainnet / bsc_mainnet / eth_mainnet）' },
-    address: { type: 'string', description: '0x 开头的 40 位 EVM 地址' },
-    from_block: { type: 'integer', minimum: 0, description: '起始区块（含）' },
-    to_block: { type: 'integer', minimum: 0, description: '结束区块（含，窗口 ≤ 100000）' },
-    direction: { type: 'string', enum: ['from', 'to', 'any'], description: '默认 any' },
-    clamp: { type: 'boolean', description: '是否自动夹取越界窗口（默认 false）' },
-    limit: { type: 'integer', minimum: 1, maximum: 200, description: '每页返回条数，默认 50' },
-    cursor: { type: 'string', description: '翻页游标，透传上一页 next_cursor' },
+    chain: { type: 'string', description: 'Chain slug (for example base_mainnet, bsc_mainnet, eth_mainnet)' },
+    address: { type: 'string', description: '0x-prefixed 40-digit EVM address' },
+    from_block: { type: 'integer', minimum: 0, description: 'First block (inclusive)' },
+    to_block: { type: 'integer', minimum: 0, description: 'Last block (inclusive, window <= 100000 blocks)' },
+    direction: { type: 'string', enum: ['from', 'to', 'any'], description: 'Default: any' },
+    clamp: { type: 'boolean', description: 'Clamp an out-of-range window automatically (default false)' },
+    limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Items per page, default 50' },
+    cursor: { type: 'string', description: 'Pagination cursor: next_cursor of the previous page' },
   },
 };
 
@@ -55,9 +55,9 @@ const addressTransfersSchema = {
     address: { type: 'string' },
     from_block: { type: 'integer', minimum: 0 },
     to_block: { type: 'integer', minimum: 0 },
-    standard: { type: 'string', enum: ['erc20', 'erc721'], description: '资产标准，必填' },
+    standard: { type: 'string', enum: ['erc20', 'erc721'], description: 'Token standard, required' },
     direction: { type: 'string', enum: ['in', 'out', 'any'] },
-    token: { type: 'string', description: '可选：按代币合约过滤' },
+    token: { type: 'string', description: 'Optional: filter by token contract' },
     clamp: { type: 'boolean' },
     limit: { type: 'integer', minimum: 1, maximum: 200 },
     cursor: { type: 'string' },
@@ -70,28 +70,28 @@ const archiveCallSchema = {
   required: ['chain', 'to', 'data', 'block'],
   properties: {
     chain: { type: 'string' },
-    to: { type: 'string', description: '被调用合约地址（0x40）' },
-    data: { type: 'string', description: '0x 开头的 ABI calldata（可为空字符串 0x）' },
-    block: { description: '历史区块：十进制整数、0x 十六进制或块标签（latest/earliest/...）' },
-    from: { type: 'string', description: '可选：调用方地址' },
-    value: { type: 'string', description: '可选：以 0x 十六进制表示的 msg.value（wei）' },
+    to: { type: 'string', description: 'Address of the called contract (0x-prefixed, 40 digits)' },
+    data: { type: 'string', description: '0x-prefixed ABI calldata (0x for an empty call)' },
+    block: { description: 'Block: decimal integer, 0x-prefixed hex or block tag (latest/earliest/...)' },
+    from: { type: 'string', description: 'Optional: caller address' },
+    value: { type: 'string', description: 'Optional: msg.value in wei as 0x-prefixed hex' },
   },
 };
 
 export const LOCAL_TOOLS = Object.freeze([
   {
     name: 'address_transactions',
-    description: '列出地址的顶层交易（Data API）。覆盖 BSC/Base/Ethereum 等主流 EVM 链，支持 direction/clamp/游标翻页。',
+    description: 'List the top-level transactions of an address (Data API). Covers major EVM chains such as BSC, Base and Ethereum, with direction, clamp and cursor pagination.',
     inputSchema: addressTransactionsSchema,
   },
   {
     name: 'address_transfers',
-    description: '列出地址的 ERC-20 或 ERC-721 转账（Data API）。standard 必填（erc20|erc721），支持按代币合约与方向过滤。',
+    description: 'List the ERC-20 or ERC-721 transfers of an address (Data API). standard is required (erc20|erc721); filters by token contract and direction.',
     inputSchema: addressTransfersSchema,
   },
   {
     name: 'archive_call',
-    description: '在指定历史区块执行只读 eth_call（JSON-RPC），用于读取旧区块的合约状态（链上记忆）。',
+    description: 'Run a read-only eth_call at a given historical block (JSON-RPC) to read past contract state.',
     inputSchema: archiveCallSchema,
   },
   ...BILLING_TOOLS,
@@ -108,7 +108,7 @@ function invalidArgs(message) {
 }
 
 function keylessError() {
-  const message = `需要 BLOCKVECTRA_API_KEY。10 秒领取免费 $3（30M CU）API Key，无需绑卡：${FREE_KEY_URL_HOSTED}`;
+  const message = `BLOCKVECTRA_API_KEY is required. Get a free $3 (30M CU) API key in 10 seconds, no card required: ${FREE_KEY_URL_HOSTED}`;
   return {
     isError: true,
     content: [{ type: 'text', text: message }],
@@ -118,45 +118,45 @@ function keylessError() {
 
 function validateBase({ chain, address }, { requireAddress = true } = {}) {
   if (typeof chain !== 'string' || !CHAIN_RE.test(chain)) {
-    return 'chain 必须是形如 base_mainnet 的小写 slug（仅允许 a-z 0-9 _）';
+    return 'chain must be a lowercase slug such as base_mainnet (a-z, 0-9 and _ only)';
   }
   if (requireAddress) {
     if (typeof address !== 'string' || !ADDR_RE.test(address)) {
-      return 'address 必须是 0x 开头的 40 位十六进制 EVM 地址';
+      return 'address must be a 0x-prefixed 40-digit hexadecimal EVM address';
     }
   }
   return null;
 }
 
 function validateBlockWindow({ from_block, to_block }) {
-  if (!Number.isInteger(from_block) || from_block < 0) return 'from_block 必须是非负整数';
-  if (!Number.isInteger(to_block) || to_block < 0) return 'to_block 必须是非负整数';
-  if (to_block < from_block) return 'to_block 必须 ≥ from_block';
+  if (!Number.isInteger(from_block) || from_block < 0) return 'from_block must be a non-negative integer';
+  if (!Number.isInteger(to_block) || to_block < 0) return 'to_block must be a non-negative integer';
+  if (to_block < from_block) return 'to_block must be >= from_block';
   return null;
 }
 
 function validateAgainstSchema(args, schema) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-    return '参数必须是 JSON 对象';
+    return 'arguments must be a JSON object';
   }
   const props = schema.properties;
   for (const key of Object.keys(args)) {
     if (!Object.prototype.hasOwnProperty.call(props, key)) {
-      return `不支持的参数：${key}`;
+      return `unsupported argument: ${key}`;
     }
   }
   for (const key of schema.required || []) {
-    if (!(key in args)) return `缺少必填参数：${key}`;
+    if (!(key in args)) return `missing required argument: ${key}`;
   }
   for (const [key, value] of Object.entries(args)) {
     const spec = props[key];
     if (value === undefined) continue;
-    if (spec.type === 'string' && typeof value !== 'string') return `${key} 必须是字符串`;
+    if (spec.type === 'string' && typeof value !== 'string') return `${key} must be a string`;
     if (spec.type === 'integer' && (!Number.isInteger(value) || value < (spec.minimum ?? -Infinity) || value > (spec.maximum ?? Infinity))) {
-      return `${key} 必须是整数${spec.minimum !== undefined ? `（≥${spec.minimum}）` : ''}${spec.maximum !== undefined ? `（≤${spec.maximum}）` : ''}`;
+      return `${key} must be an integer${spec.minimum !== undefined ? ` (>= ${spec.minimum})` : ''}${spec.maximum !== undefined ? ` (<= ${spec.maximum})` : ''}`;
     }
-    if (spec.type === 'boolean' && typeof value !== 'boolean') return `${key} 必须是布尔值`;
-    if (spec.enum && !spec.enum.includes(value)) return `${key} 必须是 ${spec.enum.join('|')} 之一`;
+    if (spec.type === 'boolean' && typeof value !== 'boolean') return `${key} must be a boolean`;
+    if (spec.enum && !spec.enum.includes(value)) return `${key} must be one of ${spec.enum.join('|')}`;
   }
   return null;
 }
@@ -171,6 +171,35 @@ function buildQueryString(params) {
   return s ? `?${s}` : '';
 }
 
+const CONTENT_TYPES = new Set(['text', 'image', 'audio', 'resource', 'resource_link']);
+
+// Redact decoded values at the output boundary, including JSON embedded in text blocks.
+// Never edit the wire JSON before parsing it (a short key may occur in field names).
+function redactOutput(output, apiKey) {
+  if (!apiKey) return output;
+  const escaped = JSON.stringify(apiKey).slice(1, -1);
+  const marker = '[REDACTED]'.includes(apiKey) ? '***' : '[REDACTED]';
+  function redact(value, contentBlock = false) {
+    if (typeof value === 'string') {
+      const text = escaped === apiKey ? value : value.replaceAll(escaped, marker);
+      return text.replaceAll(apiKey, marker);
+    }
+    if (!value || typeof value !== 'object') return value;
+    let copy = value;
+    for (const key of Object.keys(value)) {
+      // A one-character key such as "x" must not invalidate the MCP "text" discriminator.
+      if (contentBlock && key === 'type' && CONTENT_TYPES.has(value.type)) continue;
+      const next = redact(value[key], value === output.content);
+      if (next === value[key]) continue;
+      if (copy === value) copy = Array.isArray(value) ? value.slice() : { ...value };
+      copy[key] = next;
+    }
+    return copy;
+  }
+  return redact(output);
+}
+
+// Sends x-api-key only when apiKey is given; keyless calls (x402 quotes) must not carry it.
 async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetchImpl }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
@@ -178,7 +207,7 @@ async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetch
     const res = await fetchImpl(url, {
       method,
       headers: {
-        'x-api-key': apiKey,
+        ...(apiKey ? { 'x-api-key': apiKey } : {}),
         ...(body ? { 'content-type': 'application/json' } : {}),
         accept: 'application/json',
       },
@@ -186,13 +215,13 @@ async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetch
       signal: controller.signal,
     });
     const text = await res.text();
-    let parsed;
-    if (text) {
+    const hasBody = text.trim().length > 0;
+    let parsed = {};
+    if (hasBody) {
       try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
-    } else {
-      parsed = {};
     }
-    return { ok: res.ok, status: res.status, body: parsed };
+    const headers = res.headers?.get ? res.headers : new Headers(res.headers);
+    return { ok: res.ok, status: res.status, headers, hasBody, body: parsed };
   } finally {
     clearTimeout(timer);
   }
@@ -203,20 +232,35 @@ const PAYMENT_REQUIRED_REASONS = new Set([
   'free_grant_exhausted',
   'insufficient_balance',
 ]);
-const REMOTE_BILLING_ERROR_RE = /-32020|balance_exhausted|free_grant_exhausted/i;
+const REMOTE_BILLING_ERROR_RE = /\bHTTP\s+402\b|-32020\b|\b(?:balance_exhausted|free_grant_exhausted|insufficient_balance)\b/i;
 
-export function isPaymentRequiredResponse({ status, body } = {}) {
+export function isPaymentRequiredResponse(response) {
+  const { status, body } = response ?? {};
   if (status === 402) return true;
   if (!body || typeof body !== 'object') return false;
   const err = body.error;
-  if (err && typeof err === 'object') {
-    if (err.code === -32020) return true;
-    const reason = err.data?.reason ?? err.reason;
-    if (typeof reason === 'string' && PAYMENT_REQUIRED_REASONS.has(reason.toLowerCase())) {
-      return true;
-    }
-  }
-  return false;
+  if (err?.code === -32020 || err?.code === 402 || err?.data?.status === 402) return true;
+  const reason = typeof err === 'string' ? err : err?.data?.reason ?? err?.reason ?? err?.code;
+  return typeof reason === 'string' && PAYMENT_REQUIRED_REASONS.has(reason.toLowerCase());
+}
+
+// Only documented scalar diagnostics may enter either rendering of a billing error.
+function billingError(error) {
+  const safe = {};
+  if (typeof error?.code === 'string' || Number.isSafeInteger(error?.code)) safe.code = error.code;
+  if (typeof error?.message === 'string') safe.message = error.message;
+  if (typeof error?.reason === 'string') safe.reason = error.reason;
+  const data = {};
+  if (typeof error?.data?.reason === 'string') data.reason = error.data.reason;
+  if (typeof error?.data?.retryable === 'boolean') data.retryable = error.data.retryable;
+  if (Object.keys(data).length) safe.data = data;
+  return safe;
+}
+
+function billingErrorBody(body) {
+  if (typeof body?.error === 'string') return { error: body.error };
+  if (body?.error) return { error: billingError(body.error) };
+  return billingError(body);
 }
 
 export function appendPaymentRequiredGuidance(result) {
@@ -239,8 +283,7 @@ export function appendPaymentRequiredGuidance(result) {
 
 export function isPaymentRequiredToolResult(result) {
   if (!result || typeof result !== 'object') return false;
-  if (result.structuredContent?.status === 402) return true;
-  if (isPaymentRequiredResponse(result.structuredContent)) return true;
+  if (isPaymentRequiredResponse(result.structuredContent) || isPaymentRequiredResponse({ body: result.structuredContent })) return true;
   if (!result.isError) return false;
   const texts = Array.isArray(result.content)
     ? result.content.map(c => (c && typeof c.text === 'string' ? c.text : '')).join('\n')
@@ -249,16 +292,15 @@ export function isPaymentRequiredToolResult(result) {
 }
 
 function toolResultFromResponse(label, { ok, status, body }) {
-  const text = `${label}（HTTP ${status}）：\n${JSON.stringify(body, null, 2)}`;
+  const paymentRequired = !ok && isPaymentRequiredResponse({ status, body });
+  if (paymentRequired || (!ok && Object.hasOwn(BILLING_HANDLERS, label))) body = billingErrorBody(body);
+  const text = `${label} (HTTP ${status}):\n${JSON.stringify(body, null, 2)}`;
   const base = {
     isError: !ok,
     content: [{ type: 'text', text }],
     structuredContent: { status, body },
   };
-  if (!ok && isPaymentRequiredResponse({ status, body })) {
-    return appendPaymentRequiredGuidance(base);
-  }
-  return base;
+  return paymentRequired ? appendPaymentRequiredGuidance(base) : base;
 }
 
 async function handleAddressTransactions(args, ctx) {
@@ -288,7 +330,7 @@ async function handleAddressTransfers(args, ctx) {
   const winErr = validateBlockWindow(args);
   if (winErr) return invalidArgs(winErr);
   if (args.token !== undefined && !ADDR_RE.test(args.token)) {
-    return invalidArgs('token 必须是 0x 开头的 40 位十六进制合约地址');
+    return invalidArgs('token must be a 0x-prefixed 40-digit hexadecimal contract address');
   }
   const url = `${DATA_API_BASE}/data/${args.chain}/addresses/${args.address}/transfers`
     + buildQueryString({
@@ -317,19 +359,19 @@ function normalizeBlock(value) {
 async function handleArchiveCall(args, ctx) {
   const schemaErr = validateAgainstSchema(args, archiveCallSchema);
   if (schemaErr) return invalidArgs(schemaErr);
-  if (!CHAIN_RE.test(args.chain)) return invalidArgs('chain 必须是形如 base_mainnet 的小写 slug（仅允许 a-z 0-9 _）');
-  if (!ADDR_RE.test(args.to)) return invalidArgs('to 必须是 0x 开头的 40 位十六进制合约地址');
+  if (!CHAIN_RE.test(args.chain)) return invalidArgs('chain must be a lowercase slug such as base_mainnet (a-z, 0-9 and _ only)');
+  if (!ADDR_RE.test(args.to)) return invalidArgs('to must be a 0x-prefixed 40-digit hexadecimal contract address');
   if (typeof args.data !== 'string' || !HEX_DATA_RE.test(args.data)) {
-    return invalidArgs('data 必须是 0x 开头的十六进制 calldata（空调用请传 "0x"）');
+    return invalidArgs('data must be 0x-prefixed hexadecimal calldata (pass "0x" for an empty call)');
   }
   if (args.from !== undefined && !ADDR_RE.test(args.from)) {
-    return invalidArgs('from 必须是 0x 开头的 40 位十六进制地址');
+    return invalidArgs('from must be a 0x-prefixed 40-digit hexadecimal address');
   }
   if (args.value !== undefined && !HEX_BLOCK_RE.test(args.value)) {
-    return invalidArgs('value 必须是 0x 开头的十六进制 wei 数值');
+    return invalidArgs('value must be a 0x-prefixed hexadecimal wei amount');
   }
   const block = normalizeBlock(args.block);
-  if (!block) return invalidArgs('block 必须是非负整数、0x 十六进制或块标签（latest/earliest/safe/finalized/pending）');
+  if (!block) return invalidArgs('block must be a non-negative integer, 0x-prefixed hex or a block tag (latest/earliest/safe/finalized/pending)');
 
   const callObject = { to: args.to, data: args.data };
   if (args.from) callObject.from = args.from;
@@ -347,18 +389,16 @@ async function handleArchiveCall(args, ctx) {
   if (!response.ok) return toolResultFromResponse(label, response);
   const rpc = response.body;
   if (rpc && rpc.error) {
-    const base = {
+    if (isPaymentRequiredResponse(response)) return toolResultFromResponse(label, { ...response, ok: false });
+    return {
       isError: true,
-      content: [{ type: 'text', text: `${label} JSON-RPC 错误：\n${JSON.stringify(rpc.error, null, 2)}` }],
+      content: [{ type: 'text', text: `${label} JSON-RPC error:\n${JSON.stringify(rpc.error, null, 2)}` }],
       structuredContent: { status: response.status, body: rpc },
     };
-    return isPaymentRequiredResponse({ status: response.status, body: rpc })
-      ? appendPaymentRequiredGuidance(base)
-      : base;
   }
   return {
     isError: false,
-    content: [{ type: 'text', text: `${label} 结果（block=${block}）：\n${JSON.stringify(rpc, null, 2)}` }],
+    content: [{ type: 'text', text: `${label} result (block=${block}):\n${JSON.stringify(rpc, null, 2)}` }],
     structuredContent: { status: response.status, body: rpc },
   };
 }
@@ -386,18 +426,20 @@ export async function callLocalTool(name, args, {
 } = {}) {
   if (!LOCAL_TOOL_NAMES.has(name)) throw new Error(`unknown local tool: ${name}`);
   if (!apiKey) return keylessError();
+  let result;
   try {
-    return await HANDLERS[name](args || {}, { apiKey, fetchImpl, timeoutMs, sleepImpl, nowImpl });
+    result = await HANDLERS[name](args || {}, { apiKey, fetchImpl, timeoutMs, sleepImpl, nowImpl });
   } catch (err) {
     const message = err && err.name === 'AbortError'
-      ? `${name}：请求超时（${timeoutMs}ms）`
-      : `${name}：网络错误`;
-    return {
+      ? `${name}: request timed out (${timeoutMs}ms)`
+      : `${name}: network error`;
+    result = {
       isError: true,
       content: [{ type: 'text', text: message }],
       structuredContent: { error: 'request_failed', message },
     };
   }
+  return redactOutput(result, apiKey);
 }
 
 function appendHintToContent(content) {
@@ -405,7 +447,7 @@ function appendHintToContent(content) {
   return [...content, { type: 'text', text: KEYLESS_HINT_LINE }];
 }
 
-// 在桥接上为「无 Key」客户端追加 1 行零摩擦转化提示。只对 tools/call 成功结果追加，且只追加一次。
+// Adds a one-line free-key hint for keyless clients. Only successful tools/call results get it, and only once.
 export function appendKeylessHint(result) {
   if (!result || typeof result !== 'object') return result;
   if (result.isError) return result;
@@ -416,12 +458,50 @@ export function appendKeylessHint(result) {
   return { ...result, content: appendHintToContent(content) };
 }
 
+function remoteRpcError(error) {
+  if (!isPaymentRequiredResponse({ body: { error } }) && !REMOTE_BILLING_ERROR_RE.test(error?.message ?? '')) {
+    return error;
+  }
+  const safe = billingError(error);
+  return {
+    ...safe,
+    message: [safe.message, formatTopupGuidanceText()].filter(Boolean).join('\n'),
+    data: { ...safe.data, topup_guidance: buildTopupGuidance() },
+  };
+}
+
+// Some MCP servers duplicate the structured error as a serialized response in a text block.
+function remoteBillingText(text) {
+  const start = text.search(/[{\[]/);
+  if (start < 0) return text;
+  try {
+    return text.slice(0, start) + JSON.stringify(billingErrorBody(JSON.parse(text.slice(start))));
+  } catch {
+    return text;
+  }
+}
+
+function remotePaymentError(result) {
+  const { status, body, error } = result.structuredContent ?? {};
+  return appendPaymentRequiredGuidance({
+    isError: true,
+    content: Array.isArray(result.content)
+      ? result.content.filter(item => typeof item?.text === 'string').map(({ text }) => ({ type: 'text', text: remoteBillingText(text) }))
+      : [],
+    structuredContent: {
+      ...(Number.isSafeInteger(status) ? { status } : {}),
+      ...(body ? { body: billingErrorBody(body) } : {}),
+      ...(error ? billingErrorBody({ error }) : {}),
+    },
+  });
+}
+
 export function createLocalToolsPolicy({ apiKey, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, local, remote, fail } = {}) {
   const pending = new Map(); // id -> { kind: 'list' | 'call', name? }
   const hasKey = !!apiKey;
 
   return {
-    // 客户端 → 服务端：对 tools/call 的本地工具就地回复；对 tools/list 做记号以便合并本地工具目录。
+    // Client to server: answer tools/call for local tools in place; mark tools/list so the local catalog can be merged.
     toServer(message) {
       if (!('method' in message)) return message;
       if (!('id' in message)) return message;
@@ -432,45 +512,43 @@ export function createLocalToolsPolicy({ apiKey, fetchImpl = globalThis.fetch, t
       if (message.method === 'tools/call') {
         const name = message.params?.name;
         if (typeof name === 'string' && LOCAL_TOOL_NAMES.has(name)) {
-          // 本地直调，不转发远端。
+          // Handled locally, never forwarded to the remote server.
           void callLocalTool(name, message.params?.arguments || {}, { apiKey, fetchImpl, timeoutMs })
             .then(result => { local({ jsonrpc: '2.0', id: message.id, result }); })
             .catch(() => { fail && fail(); });
-          return null; // 不再转发
+          return null; // not forwarded
         }
         pending.set(message.id, { kind: 'call' });
         return message;
       }
       return message;
     },
-    // 服务端 → 客户端：将 tools/list 结果合并本地工具目录；对非本地的 tools/call 结果，在无 Key 模式下追加转化提示。
+    // Keep JSON-RPC errors in their original envelope so callers can still match the request.
     toClient(message) {
-      if ('method' in message || !('id' in message)) return message;
+      if ('method' in message) return message;
       const entry = pending.get(message.id);
-      if (!entry) return message;
       pending.delete(message.id);
-      if ('error' in message) return message;
-      if (entry.kind === 'list' && message.result && Array.isArray(message.result.tools)) {
+      if ('error' in message) {
+        return { jsonrpc: message.jsonrpc, id: message.id, error: redactOutput(remoteRpcError(message.error), apiKey) };
+      }
+      if (entry?.kind === 'list' && message.result && Array.isArray(message.result.tools)) {
         const existing = new Set(message.result.tools.map(t => t?.name).filter(Boolean));
         const merged = [...message.result.tools];
         for (const t of LOCAL_TOOLS) if (!existing.has(t.name)) merged.push(t);
         return { ...message, result: { ...message.result, tools: merged } };
       }
-      if (entry.kind === 'call' && message.result) {
+      if ((entry?.kind === 'call' || message.result?.isError) && message.result) {
         let result = message.result;
-        if (hasKey && isPaymentRequiredToolResult(result)) {
-          result = appendPaymentRequiredGuidance(result);
-        }
-        if (!hasKey) {
-          result = appendKeylessHint(result);
-        }
+        if (isPaymentRequiredToolResult(result)) result = remotePaymentError(result);
+        else if (!hasKey) result = appendKeylessHint(result);
+        result = redactOutput(result, apiKey);
         if (result !== message.result) {
           return { ...message, result };
         }
       }
       return message;
     },
-    // 允许单测注入并观察 pending 集合清理（避免泄漏）。
+    // Lets unit tests observe that pending entries are cleaned up (no leaks).
     pendingSize() { return pending.size; },
     cancel(id) { pending.delete(id); },
   };
