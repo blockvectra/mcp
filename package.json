@@ -10,7 +10,7 @@
   "type": "module",
   "license": "MIT",
   "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22" },
+  "engines": { "node": "^22.24.0 || ^24.24.0 || ^26.15.1" },
   "bin": { "mcp": "src/cli.js", "blockvectra-mcp": "src/cli.js", "blockvectra-docs-mcp": "src/docs-cli.js" },
   "files": ["src/", "README.md", "README.zh.md", "LICENSE"],
   "scripts": { "test": "node --test --test-concurrency=1 test/bridge.test.js test/init.test.js test/local-tools.test.js test/billing-tools.test.js" },
