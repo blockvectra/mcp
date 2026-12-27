@@ -11,6 +11,7 @@ import {
   FREE_KEY_URL_HOSTED,
   KEYLESS_HINT_LINE,
   DATA_API_BASE,
+  requestJson,
   callLocalTool,
   appendKeylessHint,
   createLocalToolsPolicy,
@@ -181,6 +182,102 @@ test('archive_call: JSON-RPC errors are returned with isError=true and structure
   });
   assert.equal(r.isError, true);
   assert.equal(r.structuredContent.body.error.code, -32000);
+});
+
+test('requestJson: never follows redirects or exposes the key on cancellation failure', async () => {
+  const apiKey = randomUUID();
+  for (const response of [{ status: 302 }, { status: 307 }, { status: 0, type: 'opaqueredirect' }]) {
+    const calls = [];
+    let cancelled = false;
+    await assert.rejects(requestJson(DATA_API_BASE, {
+      apiKey,
+      fetchImpl: async (url, opts) => {
+        calls.push({ url, redirect: opts.redirect });
+        return {
+          ...response,
+          headers: { location: 'https://example.invalid/redirect' },
+          body: { async cancel() { cancelled = true; throw new Error(apiKey); } },
+        };
+      },
+    }), { message: 'Unexpected HTTP redirect' });
+    assert.deepEqual(calls, [{ url: DATA_API_BASE, redirect: 'manual' }]);
+    assert.equal(cancelled, true);
+  }
+});
+
+const sizeError = { message: 'Response body exceeds maximum allowed size' };
+
+test('requestJson: rejects oversized Content-Length before acquiring a reader', async () => {
+  let cancelled = false;
+  await assert.rejects(requestJson(DATA_API_BASE, {
+    maxResponseBytes: 4,
+    fetchImpl: async () => ({
+      headers: { 'Content-Length': '5' },
+      body: {
+        getReader() { assert.fail('unexpected stream read'); },
+        cancel() { cancelled = true; },
+      },
+    }),
+  }), sizeError);
+  assert.equal(cancelled, true);
+});
+
+test('requestJson: cancels on the first chunk over the limit even with a short Content-Length', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (++pulls > 2) return controller.close();
+      controller.enqueue(Buffer.from('12'));
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  await assert.rejects(requestJson(DATA_API_BASE, {
+    maxResponseBytes: 3,
+    fetchImpl: async () => new Response(stream, { headers: { 'Content-Length': '1' } }),
+  }), sizeError);
+  assert.equal(pulls, 2);
+  assert.equal(cancelled, true);
+  assert.equal(stream.locked, false);
+});
+
+test('requestJson: decodes split UTF-8 at the exact byte limit', async () => {
+  const bytes = Buffer.from('"\u20ac"');
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.subarray(0, 2));
+      controller.enqueue(bytes.subarray(2));
+      controller.close();
+    },
+  });
+  const result = await requestJson(DATA_API_BASE, {
+    maxResponseBytes: bytes.length,
+    fetchImpl: async () => new Response(stream, { headers: { 'Content-Length': String(bytes.length) } }),
+  });
+  assert.equal(result.body, '\u20ac');
+});
+
+test('requestJson: ignores conflicting length with Transfer-Encoding and counts UTF-8 bytes for text doubles', async () => {
+  const fetchImpl = async () => ({
+    headers: { 'Transfer-Encoding': 'chunked', 'Content-Length': '100' },
+    text: async () => '"\u20ac"',
+  });
+  const result = await requestJson(DATA_API_BASE, { fetchImpl, maxResponseBytes: 5 });
+  assert.equal(result.body, '\u20ac');
+  await assert.rejects(requestJson(DATA_API_BASE, { fetchImpl, maxResponseBytes: 4 }), sizeError);
+});
+
+test('callLocalTool: redirect and size errors return safe failures for local and billing tools', async () => {
+  const apiKey = randomUUID();
+  for (const [name, args, init] of [
+    ['archive_call', { chain: 'base_mainnet', to: addr, data: '0x', block: 1 }, { status: 307 }],
+    ['get_balance', {}, { headers: { 'Content-Length': String(16 * 1024 * 1024 + 1) } }],
+  ]) {
+    const result = await callLocalTool(name, args, { apiKey, fetchImpl: async () => new Response(apiKey, init) });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.error, 'request_failed');
+    assert.ok(!JSON.stringify(result).includes(apiKey));
+  }
 });
 
 test('callLocalTool: a timeout aborts the request and returns request_failed', async () => {

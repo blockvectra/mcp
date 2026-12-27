@@ -23,6 +23,8 @@ export const DATA_API_BASE = 'https://api.blockvectra.com/v1';
 export const FREE_KEY_URL_HOSTED = 'https://blockvectra.com/get-api-key/?ref=mcp-hosted';
 export const KEYLESS_HINT_LINE = `Tip: a free $3 API key (30M CU, no card required) unlocks the full Data API and historical state: ${FREE_KEY_URL_HOSTED}`;
 export const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const RESPONSE_TOO_LARGE = 'Response body exceeds maximum allowed size';
 
 const CHAIN_RE = /^[a-z0-9_]+$/;
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -199,13 +201,62 @@ function redactOutput(output, apiKey) {
   return redact(output);
 }
 
+async function cancelBody(source) {
+  try {
+    await source?.cancel?.();
+  } catch {
+    // Cancellation errors must not replace the safe request error.
+  }
+}
+
+async function readResponseText(res, headers, maxResponseBytes) {
+  const length = headers.get('content-length');
+  if (headers.get('transfer-encoding') == null && /^\d+$/.test(length) && Number(length) > maxResponseBytes) {
+    await cancelBody(res.body);
+    throw new Error(RESPONSE_TOO_LARGE);
+  }
+
+  if (!res.body?.getReader) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxResponseBytes) throw new Error(RESPONSE_TOO_LARGE);
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      totalBytes += value.byteLength;
+      if (totalBytes > maxResponseBytes) {
+        await cancelBody(reader);
+        throw new Error(RESPONSE_TOO_LARGE);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+}
+
 // Sends x-api-key only when apiKey is given; keyless calls (x402 quotes) must not carry it.
-async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetchImpl }) {
+export async function requestJson(url, {
+  apiKey,
+  method = 'GET',
+  body,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  fetchImpl,
+  maxResponseBytes = MAX_RESPONSE_BYTES,
+}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
   try {
     const res = await fetchImpl(url, {
       method,
+      redirect: 'manual',
       headers: {
         ...(apiKey ? { 'x-api-key': apiKey } : {}),
         ...(body ? { 'content-type': 'application/json' } : {}),
@@ -214,13 +265,17 @@ async function requestJson(url, { apiKey, method = 'GET', body, timeoutMs, fetch
       body,
       signal: controller.signal,
     });
-    const text = await res.text();
+    if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect') {
+      await cancelBody(res.body);
+      throw new Error('Unexpected HTTP redirect');
+    }
+    const headers = res.headers?.get ? res.headers : new Headers(res.headers);
+    const text = await readResponseText(res, headers, maxResponseBytes);
     const hasBody = text.trim().length > 0;
     let parsed = {};
     if (hasBody) {
       try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
     }
-    const headers = res.headers?.get ? res.headers : new Headers(res.headers);
     return { ok: res.ok, status: res.status, headers, hasBody, body: parsed };
   } finally {
     clearTimeout(timer);
