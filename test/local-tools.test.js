@@ -32,7 +32,7 @@ test('package version is 0.2.0', () => {
   assert.equal(packageJson.version, '0.2.0');
 });
 
-test('LOCAL_TOOLS exposes 6 local tools (3 on-chain memory, 3 billing) with strict schemas', () => {
+test('LOCAL_TOOLS exposes 10 local tools (3 on-chain memory, 3 billing, 4 hypercore) with strict schemas', () => {
   const names = LOCAL_TOOLS.map(t => t.name);
   assert.deepEqual(names.sort(), [
     'address_transactions',
@@ -40,9 +40,19 @@ test('LOCAL_TOOLS exposes 6 local tools (3 on-chain memory, 3 billing) with stri
     'archive_call',
     'get_balance',
     'get_topup_invoice',
+    'hypercore_create_bulk_job',
+    'hypercore_freshness',
+    'hypercore_get_bulk_job',
+    'hypercore_replay',
     'wait_for_topup',
   ]);
-  const requiredTools = new Set(['address_transactions', 'address_transfers', 'archive_call']);
+  const requiredTools = new Set([
+    'address_transactions',
+    'address_transfers',
+    'archive_call',
+    'hypercore_create_bulk_job',
+    'hypercore_get_bulk_job',
+  ]);
   for (const tool of LOCAL_TOOLS) {
     assert.equal(tool.inputSchema.type, 'object');
     assert.equal(tool.inputSchema.additionalProperties, false);
@@ -50,7 +60,7 @@ test('LOCAL_TOOLS exposes 6 local tools (3 on-chain memory, 3 billing) with stri
       assert.ok(Array.isArray(tool.inputSchema.required) && tool.inputSchema.required.length > 0);
     }
   }
-  assert.equal(LOCAL_TOOL_NAMES.size, 6);
+  assert.equal(LOCAL_TOOL_NAMES.size, 10);
   const wait = LOCAL_TOOLS.find(tool => tool.name === 'wait_for_topup');
   assert.equal(wait.inputSchema.properties.min_deposit_id.maximum, Number.MAX_SAFE_INTEGER);
 });
