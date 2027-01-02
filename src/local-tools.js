@@ -7,6 +7,10 @@ import {
   createBillingHandlers,
   formatTopupGuidanceText,
 } from './billing-tools.js';
+import {
+  HYPERCORE_TOOLS,
+  createHyperCoreHandlers,
+} from './hypercore-tools.js';
 
 export {
   API_BASE,
@@ -18,6 +22,7 @@ export {
   formatTopupGuidanceText,
   formatUnitsToUsd,
 } from './billing-tools.js';
+export { HYPERCORE_TOOLS, parseHyperCoreHeaders } from './hypercore-tools.js';
 
 export const DATA_API_BASE = 'https://api.blockvectra.com/v1';
 export const FREE_KEY_URL_HOSTED = 'https://blockvectra.com/get-api-key/?ref=mcp-hosted';
@@ -97,6 +102,7 @@ export const LOCAL_TOOLS = Object.freeze([
     inputSchema: archiveCallSchema,
   },
   ...BILLING_TOOLS,
+  ...HYPERCORE_TOOLS,
 ]);
 
 export const LOCAL_TOOL_NAMES = new Set(LOCAL_TOOLS.map(t => t.name));
@@ -247,6 +253,7 @@ export async function requestJson(url, {
   apiKey,
   method = 'GET',
   body,
+  accept = 'application/json',
   timeoutMs = DEFAULT_TIMEOUT_MS,
   fetchImpl,
   maxResponseBytes = MAX_RESPONSE_BYTES,
@@ -260,7 +267,7 @@ export async function requestJson(url, {
       headers: {
         ...(apiKey ? { 'x-api-key': apiKey } : {}),
         ...(body ? { 'content-type': 'application/json' } : {}),
-        accept: 'application/json',
+        accept,
       },
       body,
       signal: controller.signal,
@@ -276,7 +283,7 @@ export async function requestJson(url, {
     if (hasBody) {
       try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
     }
-    return { ok: res.ok, status: res.status, headers, hasBody, body: parsed };
+    return { ok: res.ok, status: res.status, headers, hasBody, rawText: text, body: parsed };
   } finally {
     clearTimeout(timer);
   }
@@ -465,11 +472,21 @@ const BILLING_HANDLERS = createBillingHandlers({
   toolResultFromResponse,
 });
 
+const HYPERCORE_HANDLERS = createHyperCoreHandlers({
+  apiBase: DATA_API_BASE,
+  validateAgainstSchema,
+  invalidArgs,
+  buildQueryString,
+  requestJson,
+  toolResultFromResponse,
+});
+
 const HANDLERS = {
   address_transactions: handleAddressTransactions,
   address_transfers: handleAddressTransfers,
   archive_call: handleArchiveCall,
   ...BILLING_HANDLERS,
+  ...HYPERCORE_HANDLERS,
 };
 
 export async function callLocalTool(name, args, {
